@@ -217,25 +217,49 @@ class ListenerViewModel(app: Application) : AndroidViewModel(app) {
     val gateways: List<GatewayEntity> = container.catalog.current()
     val apps =
       withContext(Dispatchers.IO) {
-        gateways
-          .flatMap { g -> g.packages.map { pkg -> g to pkg } }
-          .map { (g, pkg) ->
-            val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrNull()
-            GatewayApp(
-              packageName = pkg,
-              label = label ?: g.label,
-              gatewayLabel = g.label,
-              installed = label != null,
-              watched = pkg in watched,
-              verified = g.verified,
-            )
-          }
-          .sortedWith(
-            compareByDescending<GatewayApp> { it.watched }
-              .thenByDescending { it.installed }
-              .thenBy { it.gatewayLabel.lowercase() }
-          )
+        buildGatewayApps(gateways, watched) { pkg ->
+          runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrNull()
+        }
       }
     _state.update { it.copy(apps = apps, appsLoading = false, catalogSize = gateways.size) }
   }
 }
+
+/**
+ * Daftar baris untuk tab Aplikasi: satu baris per package, diurutkan yang sedang dipantau lebih dulu.
+ *
+ * [labelFor] mengembalikan nama aplikasi, atau `null` kalau package tidak terpasang di HP ini.
+ *
+ * **Satu package bisa muncul di lebih dari satu gateway.** Katalog datang dari jaringan dan tidak
+ * menjamin keunikan — misalnya satu aplikasi merchant yang menangani QRIS sekaligus e-wallet. Dulu
+ * hal itu membuat `LazyColumn(key = { it.packageName })` melempar
+ * `IllegalArgumentException: Key "..." was already used`, dan seluruh aplikasi crash begitu tab
+ * Aplikasi dibuka. Sekarang tiap package hanya muncul sekali; kalau ada beberapa gateway yang
+ * mengklaimnya, yang `verified` didahulukan supaya label pola yang benar yang dipakai.
+ */
+internal fun buildGatewayApps(
+  gateways: List<GatewayEntity>,
+  watched: Set<String>,
+  labelFor: (String) -> String?,
+): List<GatewayApp> =
+  gateways
+    .flatMap { g -> g.packages.map { pkg -> g to pkg } }
+    // `sortedByDescending` stabil: di antara yang setara, urutan katalog dipertahankan.
+    .sortedByDescending { (gateway, _) -> gateway.verified }
+    .distinctBy { (_, pkg) -> pkg }
+    .map { (gateway, pkg) ->
+      val label = labelFor(pkg)
+      GatewayApp(
+        packageName = pkg,
+        label = label ?: gateway.label,
+        gatewayLabel = gateway.label,
+        installed = label != null,
+        watched = pkg in watched,
+        verified = gateway.verified,
+      )
+    }
+    .sortedWith(
+      compareByDescending<GatewayApp> { it.watched }
+        .thenByDescending { it.installed }
+        .thenBy { it.gatewayLabel.lowercase() }
+    )

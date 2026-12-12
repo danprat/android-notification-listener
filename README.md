@@ -152,6 +152,22 @@ Karena itu `AndroidManifest.xml` menambahkan `android:foregroundServiceType="dat
 
 > **Cara memverifikasi sendiri:** matikan layar, terima satu pembayaran, lalu periksa apakah POST benar-benar keluar dari HP (lihat log penerima di `scripts/test-receiver.py`) — jangan hanya melihat status di aplikasi. Sebelum diperbaiki, satu-satunya cara notifikasi terkirim adalah membuka aplikasi dan mengusap layar ke bawah, karena jalur itu memanggil `outbox.flush()` langsung tanpa WorkManager.
 
+### 5. Tab Aplikasi crash kalau katalog memuat package duplikat
+
+Gejalanya: aplikasi langsung tertutup setiap kali tab **Aplikasi** dibuka, tanpa pesan apa pun.
+
+```
+FATAL EXCEPTION: main
+java.lang.IllegalArgumentException: Key "com.android.shell" was already used.
+If you are using LazyColumn/Row please make sure you provide a unique key for each item.
+```
+
+Katalog datang dari jaringan dan **tidak menjamin** satu package hanya diklaim satu gateway — satu aplikasi merchant bisa saja menangani QRIS sekaligus e-wallet. Daftar baris dibuat dengan `flatMap { gateway -> gateway.packages }`, lalu `LazyColumn` memakai `key = { it.packageName }`. Begitu ada package yang muncul dua kali, Compose melempar `IllegalArgumentException` dan seluruh aplikasi mati.
+
+Sekarang `buildGatewayApps()` mereduksi daftar itu menjadi satu baris per package, dan bila beberapa gateway mengklaim package yang sama, yang `verified` didahulukan agar label pola yang benar yang ditampilkan.
+
+> **Pelajaran umum:** semua yang berasal dari `GET /gateways` harus diperlakukan sebagai input tak tepercaya. Prinsip yang sama sudah dipakai `parseAmount()` (pola malformed dilewati, bukan crash) — sekarang berlaku juga untuk daftar aplikasi.
+
 ---
 
 ## 📩 Format HTTP Webhook Payload
