@@ -1,5 +1,12 @@
 [
   {
+    "key": "mitra-bukalapak",
+    "label": "Mitra Bukalapak",
+    "packages": ["com.bukalapak.mitra"],
+    "verified": true,
+    "patterns": ["(?i)sebesar\\s+Rp\\s?([0-9.,]+)"]
+  },
+  {
     "key": "dana",
     "label": "DANA Bisnis",
     "packages": ["id.dana"],

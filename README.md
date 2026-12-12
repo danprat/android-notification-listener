@@ -6,7 +6,7 @@
 [![Target SDK](https://img.shields.io/badge/Target_SDK-36-brightgreen.svg)](https://developer.android.com)
 [![Jetpack Compose](https://img.shields.io/badge/UI-Jetpack_Compose_M3-purple.svg)](https://developer.android.com/jetpack/compose)
 
-Listener notifikasi Android **Self-Hosted** open-source untuk **QRIS**: membaca notifikasi pembayaran dari aplikasi merchant (seperti **DANA Bisnis**), meneruskannya ke server milikmu sendiri (*self-hosted*) secara aman via webhook, dan memverifikasi nominal transaksi secara otomatis.
+Listener notifikasi Android **Self-Hosted** open-source untuk **QRIS**: membaca notifikasi pembayaran dari aplikasi merchant (seperti **DANA Bisnis** atau **Mitra Bukalapak**), meneruskannya ke server milikmu sendiri (*self-hosted*) secara aman via webhook, dan memverifikasi nominal transaksi secara otomatis.
 
 Pilih aplikasi pembayaran yang ingin dibaca, atur **URL Endpoint**, selesai. Setiap notifikasi diteruskan sebagai HTTP JSON POST bertanda tangan **HMAC-SHA256**.
 
@@ -26,6 +26,7 @@ Pilih aplikasi pembayaran yang ingin dibaca, atur **URL Endpoint**, selesai. Set
 - **🛡️ Strictly Active Catalog & Auto-Pruning:** Pembaca notifikasi memfilter secara ketat aplikasi yang aktif di katalog server. Aplikasi di luar katalog (seperti notifikasi promo atau driver) diabaikan secara otomatis.
 - **⚡ Reliable Outbox Pattern (Anti Loss):** Notifikasi selalu disimpan ke Room DB lokal terlebih dahulu sebelum dikirim. Jika sinyal mati atau aplikasi dimatikan OS, notifikasi tersimpan aman dan dikirim otomatis saat online kembali.
 - **🩺 Self-Diagnostic Tool ("Tes Sekarang"):** Fitur `ListenerProbe` untuk membuktikan apakah listener aktif dan ter-bind oleh sistem Android, lengkap dengan bantuan pintasan *Autostart*, *Optimasi Baterai*, dan panduan vendor HP (*Don'tKillMyApp*).
+- **🧹 Deduplikasi Teks Notifikasi:** `EXTRA_TEXT` dan `EXTRA_BIG_TEXT` digabung tanpa mengulang isi yang sama. Banyak aplikasi (termasuk Mitra Bukalapak) mengisi keduanya identik; penggabungan naif menghasilkan teks dobel yang membengkakkan outbox dan merusak indeks dedup.
 
 ---
 
@@ -50,6 +51,82 @@ qris-server -catalog gateways-custom.json
 ```
 
 Lalu tekan tombol **"Update Parser & Simpan ke Room"** atau usap layar ke bawah (*Pull-To-Refresh*) di tab Aplikasi.
+
+### Gateway yang sudah terverifikasi
+
+| Gateway | Package | Status | Pola nominal |
+|---|---|---|---|
+| Mitra Bukalapak | `com.bukalapak.mitra` | ✅ terverifikasi di perangkat | `(?i)sebesar\s+Rp\s?([0-9.,]+)` |
+| DANA Bisnis | `id.dana` | ✅ terverifikasi | `(?i)Rp\s?([0-9.,]+)\s*diterima` |
+
+Sisanya masih `verified: false` — polanya ditulis dari dokumentasi/dugaan, belum diuji terhadap notifikasi nyata.
+
+---
+
+## 🧪 Menambah Gateway Baru (Riset Dulu, Baru Tulis Pola)
+
+Menulis pola regex tanpa melihat teks notifikasi aslinya adalah cara paling umum membuat integrasi yang **gagal diam-diam**: listener tidak error, tidak crash, hanya tidak pernah meneruskan apa pun.
+
+Alur yang benar ada tiga langkah.
+
+### 1. Buktikan notifikasinya ada dan teksnya bisa dibaca
+
+```bash
+./scripts/recon-mitra.sh            # snapshot notifikasi yang ada di shade
+./scripts/recon-mitra.sh --watch    # streaming: nyalakan, lalu bayar QRIS
+```
+
+Script ini mencetak `package`, `android.title`, `android.text`, `android.bigText`, dan `channel`. Yang dicari:
+
+- **Package name persis** — salah satu huruf saja, notifikasi tidak akan pernah cocok.
+- **Apakah nominal ada di `EXTRA_TITLE` / `EXTRA_TEXT` / `EXTRA_BIG_TEXT`.** Hanya tiga kolom itu yang dibaca `ingest()`. Kalau aplikasinya memakai `RemoteViews` kustom tanpa `bigText`, teksnya tidak akan pernah terlihat oleh listener — dan tidak ada regex yang bisa menolong.
+- **Channel notifikasi.** Ini penting untuk membedakan notifikasi pembayaran dari notifikasi promo.
+
+### 2. Uji pola terhadap teks asli
+
+Jalankan penerima webhook lokal yang juga melayani `GET /gateways`, sehingga katalog bisa diiterasi **tanpa rebuild APK**:
+
+```bash
+SECRET=rahasia123 PORT=8099 python3 scripts/test-receiver.py
+```
+
+Isi endpoint di aplikasi dengan `http://<IP-LAN-Mac>:8099/notification`, lalu tekan **"Update Parser & Simpan ke Room"**. Setiap POST akan dicetak lengkap dengan status HMAC dan hasil parsing nominalnya.
+
+### 3. Baru tulis ke katalog
+
+Masukkan entri ke `gateways.json` di sisi server (atau `app/src/main/assets/gateways.json` untuk bawaan APK), lalu tandai `"verified": true` hanya setelah satu notifikasi nyata berhasil diparse dengan nominal yang benar.
+
+---
+
+## 🐛 Jebakan yang Sudah Diketahui
+
+Tiga bug berikut ditemukan lewat pengujian pada perangkat nyata (realme RMX1851, Android 11) dan **tidak terlihat dari membaca kode saja**.
+
+### 1. Notifikasi promo bisa menyamar jadi pembayaran
+
+Mitra Bukalapak mengirim promo di channel `mitra_bukalapak_campaign` dengan teks:
+
+```
+Liga PDAM masih panas! Kejar poin dan rebut kesempatan raih saldo Rp500.000!
+```
+
+Pola lebar `(?i)Rp\s?([0-9.,]+)` menangkap `Rp500.000` dan melaporkannya sebagai pembayaran masuk. Karena itu pola untuk gateway ini **dijangkarkan pada kata `sebesar`**, yang hanya muncul di notifikasi pembayaran:
+
+```
+Pembayaran transaksi INV-GR-00061CRKZ sebesar Rp1 berhasil diproses. Klik buat cek saldo kamu
+```
+
+> **Saat menambah gateway baru:** jangan pernah memakai pola `Rp` telanjang kalau aplikasi itu juga mengirim promosi. Cari kata jangkar yang hanya ada di notifikasi transaksi (`sebesar`, `diterima`, `masuk`, nomor invoice), lalu uji dengan teks promo sebagai kasus negatif.
+
+### 2. Nominal sen terbaca seratus kali lipat
+
+Format baku Indonesia memakai titik sebagai pemisah ribuan dan koma sebagai desimal. Membuang keduanya tanpa pandang bulu membuat `Rp1.426,00` terbaca **142600**, sehingga pembayaran sah tidak akan pernah cocok dengan tagihan mana pun. `parseAmount()` sekarang memperlakukan koma sebagai desimal hanya jika di belakangnya ada 1-2 digit.
+
+> **Catatan:** `qris-server` (Go) melakukan normalisasi yang sama secara naif. Kalau server belum diperbaiki, nominal yang ditampilkan aplikasi bisa berbeda dari yang dihitung server untuk notifikasi bersen. Server tetap yang berwenang memutuskan verifikasi.
+
+### 3. Teks notifikasi terduplikasi
+
+`EXTRA_TEXT` dan `EXTRA_BIG_TEXT` yang isinya identik dulu digabung apa adanya, menghasilkan teks dobel persis. Ini membengkakkan outbox dan merusak unique index dedup `(pkg, text, postedAt)`. Sekarang ditangani `joinBodyText()`, termasuk kasus `EXTRA_TEXT` yang dipotong elipsis (`…`) sementara versi penuhnya ada di `EXTRA_BIG_TEXT`.
 
 ---
 
@@ -113,6 +190,61 @@ curl http://localhost:8080/charges/3
 
 * **Persyaratan Build:** JDK 17, Android SDK (`minSdk 24`, `targetSdk 36`).
 * **Teknologi:** Kotlin, Jetpack Compose Material 3, Navigation 3 (`androidx.navigation3`), Room DB, WorkManager, OkHttp3, Kotlin Serialization.
+
+### Pasang toolchain dari nol (macOS)
+
+Kalau `java` dan Android SDK belum ada:
+
+```bash
+# JDK 17
+curl -L -o /tmp/jdk17.tar.gz "https://api.adoptium.net/v3/binary/latest/17/ga/mac/aarch64/jdk/hotspot/normal/eclipse"
+tar xzf /tmp/jdk17.tar.gz -C /tmp
+mkdir -p ~/Library/Java/JavaVirtualMachines
+mv /tmp/jdk-17*.jdk ~/Library/Java/JavaVirtualMachines/temurin-17.jdk
+export JAVA_HOME=~/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home
+
+# Android SDK (cmdline-tools)
+curl -L -o /tmp/cmdtools.zip "https://dl.google.com/android/repository/commandlinetools-mac-13114758_latest.zip"
+unzip -q /tmp/cmdtools.zip -d /tmp/cmdline-tools
+mkdir -p ~/Library/Android/sdk/cmdline-tools
+mv /tmp/cmdline-tools/cmdline-tools ~/Library/Android/sdk/cmdline-tools/latest
+SDKM=~/Library/Android/sdk/cmdline-tools/latest/bin/sdkmanager
+yes | "$SDKM" --licenses
+"$SDKM" --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+# Wajib: Gradle butuh sdk.dir
+echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties
+```
+
+### Skrip bantu
+
+| Skrip | Kegunaan |
+|---|---|
+| `scripts/recon-mitra.sh` | Membaca notifikasi langsung dari HP via ADB untuk menemukan package, teks, dan channel. Jalankan `--watch` lalu bayar QRIS. |
+| `scripts/test-receiver.py` | Penerima webhook lokal + `GET /gateways`. Memverifikasi HMAC dan mem-parse nominal, tanpa perlu `qris-server`. |
+
+```bash
+# Uji unit (parser nominal + deduplikasi teks)
+./gradlew testDebugUnitTest
+
+# Build, pasang, lalu beri izin listener tanpa menyentuh layar HP
+./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell cmd notification allow_listener \
+  com.saquone.notificationlistener/com.saquone.notificationlistener.service.SaquoneNotificationListener
+```
+
+> `settings put secure enabled_notification_listeners` **gagal** di Android 11+ dengan `SecurityException: WRITE_SECURE_SETTINGS`. Pakai `cmd notification allow_listener` seperti di atas.
+
+### Melihat isi outbox di HP
+
+```bash
+adb shell "run-as com.saquone.notificationlistener cat databases/listener.db"     > /tmp/evdb
+adb shell "run-as com.saquone.notificationlistener cat databases/listener.db-wal" > /tmp/evdb-wal
+sqlite3 /tmp/evdb "select id,pkg,status,amount,length(text),substr(text,1,45) from event order by id;"
+```
+
+Kolom `length(text)` adalah cara tercepat membuktikan deduplikasi bekerja: kalau teks tergabung dua kali, panjangnya persis dua kali lipat.
 
 ---
 

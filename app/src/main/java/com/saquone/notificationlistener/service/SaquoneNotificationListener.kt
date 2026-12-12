@@ -59,15 +59,39 @@ class SaquoneNotificationListener : NotificationListenerService() {
     if (sbn.packageName !in container.settings.watchedNow()) return
     val extras = sbn.notification.extras
     val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
-    val text =
-      listOfNotNull(extras.getCharSequence(Notification.EXTRA_TEXT), extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
-        .joinToString(" ")
-        .trim()
+    val text = joinBodyText(
+      extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+      extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+    )
     if (title.isBlank() && text.isBlank()) return
 
     // Nominal dibaca lokal hanya untuk ditampilkan di log; server tetap menghitung ulang sendiri.
     val amount = parseAmount(gateway.patterns, "$title $text")
     container.outbox.enqueue(sbn.packageName, title, text, sbn.postTime, amount)
     WorkScheduler.flushNow(applicationContext)
+  }
+}
+
+/**
+ * Gabungkan `EXTRA_TEXT` dan `EXTRA_BIG_TEXT` tanpa mengulang isi yang sama.
+ *
+ * Banyak aplikasi (termasuk Mitra Bukalapak: 8 dari 8 notifikasi punya bigText) mengisi keduanya
+ * dengan string identik. Menggabungkannya apa adanya menghasilkan teks dobel yang merusak unique
+ * index dedup `(pkg, text, postedAt)` dan membengkakkan outbox.
+ */
+internal fun joinBodyText(text: CharSequence?, bigText: CharSequence?): String {
+  val a = text?.toString()?.trim().orEmpty()
+  val b = bigText?.toString()?.trim().orEmpty()
+  // Android memotong EXTRA_TEXT dengan elipsis dan menaruh versi penuhnya di EXTRA_BIG_TEXT.
+  // Buang elipsis ekor sebelum membandingkan, kalau tidak deteksi "bigText memuat text" gagal.
+  val aStem = a.removeSuffix("…").removeSuffix("...").trimEnd()
+  return when {
+    a.isEmpty() -> b
+    b.isEmpty() -> a
+    a == b -> a
+    // bigText versi penuh dari text yang terpotong -> ambil yang lebih informatif saja.
+    aStem.isNotEmpty() && b.contains(aStem) -> b
+    a.contains(b) -> a
+    else -> "$a $b"
   }
 }
