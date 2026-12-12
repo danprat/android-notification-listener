@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- FlushWorker memakai setExpedited, yang bisa jatuh ke foreground service. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <!-- Hanya untuk notifikasi tes milik aplikasi sendiri (util/ListenerProbe.kt). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />    <!-- Hanya untuk notifikasi tes milik aplikasi sendiri (util/ListenerProbe.kt). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
@@ -53,6 +53,22 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!--
+            WorkManager menjalankan expedited work sebagai foreground service di Android 11 ke bawah.
+            Service itu milik library dan TIDAK punya atribut foregroundServiceType, sehingga
+            memanggil startForeground() dengan FOREGROUND_SERVICE_TYPE_DATA_SYNC melempar:
+
+              IllegalArgumentException: foregroundServiceType 0x00000001 is not a subset of
+              foregroundServiceType attribute 0x00000000 in service element of manifest file
+
+            ...dan seluruh proses aplikasi ikut crash (bukan cuma worker-nya). Deklarasi di bawah
+            menambahkan atribut itu lewat manifest merger.
+        -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
     </application>
 
 </manifest>

@@ -128,6 +128,30 @@ Format baku Indonesia memakai titik sebagai pemisah ribuan dan koma sebagai desi
 
 `EXTRA_TEXT` dan `EXTRA_BIG_TEXT` yang isinya identik dulu digabung apa adanya, menghasilkan teks dobel persis. Ini membengkakkan outbox dan merusak unique index dedup `(pkg, text, postedAt)`. Sekarang ditangani `joinBodyText()`, termasuk kasus `EXTRA_TEXT` yang dipotong elipsis (`…`) sementara versi penuhnya ada di `EXTRA_BIG_TEXT`.
 
+### 4. Notifikasi tidak pernah terkirim di Android 11 ke bawah
+
+Ini bug paling merusak, dan gejalanya menyesatkan: notifikasi **tertangkap** dengan benar ke Room DB, tetapi tidak pernah sampai ke server. Tidak ada error di UI, tidak ada baris `failed` — antrean hanya diam di status `pending`.
+
+Penyebabnya `FlushWorker` memakai `setExpedited()`. Di Android 11 ke bawah (API < 31) expedited work berjalan sebagai *foreground service*, dan WorkManager memanggil `CoroutineWorker.getForegroundInfo()` sebelum menjalankan worker. Tanpa override, method itu melempar `IllegalStateException: Not implemented`, worker berakhir `FAILURE`, dan WorkManager **tidak menjadwalkan ulang** (`reschedule = false`).
+
+```
+E WM-WorkerWrapper: java.lang.IllegalStateException: Not implemented
+    at androidx.work.CoroutineWorker.getForegroundInfo(CoroutineWorker.kt:92)
+I WM-WorkerWrapper: Worker result FAILURE
+D WM-Processor: ... executed; reschedule = false
+```
+
+Karena `getForegroundInfo()` kini mengembalikan `ForegroundInfo` dengan tipe `dataSync`, service milik library WorkManager juga harus mendeklarasikan atribut itu, kalau tidak seluruh proses aplikasi crash:
+
+```
+IllegalArgumentException: foregroundServiceType 0x00000001 is not a subset of
+foregroundServiceType attribute 0x00000000 in service element of manifest file
+```
+
+Karena itu `AndroidManifest.xml` menambahkan `android:foregroundServiceType="dataSync"` pada `androidx.work.impl.foreground.SystemForegroundService` lewat `tools:node="merge"`.
+
+> **Cara memverifikasi sendiri:** matikan layar, terima satu pembayaran, lalu periksa apakah POST benar-benar keluar dari HP (lihat log penerima di `scripts/test-receiver.py`) — jangan hanya melihat status di aplikasi. Sebelum diperbaiki, satu-satunya cara notifikasi terkirim adalah membuka aplikasi dan mengusap layar ke bawah, karena jalur itu memanggil `outbox.flush()` langsung tanpa WorkManager.
+
 ---
 
 ## 📩 Format HTTP Webhook Payload
