@@ -20,7 +20,10 @@ data class GatewayDto(
 /**
  * Katalog gateway. Daftar aplikasi yang didukung TIDAK ditulis di aplikasi ini — sumbernya
  * `GET <origin>/gateways` di qris-server, disimpan ke Room sebagai **cache** supaya tetap jalan
- * offline. Salinan bawaan di assets dipakai sebelum pernah tersambung.
+ * offline.
+ *
+ * Salinan bawaan di assets bukan cuma seed: ia **batas bawah** dukungan. Server boleh menambah
+ * atau menimpa entri, tapi tidak pernah menghapusnya — lihat [mergeCatalog].
  */
 class Catalog(
   private val context: Context,
@@ -32,9 +35,25 @@ class Catalog(
   private val http = OkHttpClient()
   private val json = Json { ignoreUnknownKeys = true }
 
-  /** Katalog tersimpan; kalau Room masih kosong, seed dari assets dulu. */
+  /** Katalog bawaan APK — batas bawah dukungan. Dibaca sekali per proses. */
+  private val baseline: List<GatewayDto> by lazy { bundled() }
+
+  /**
+   * Katalog tersimpan. Room kosong = seed dari assets. Room yang kehilangan entri bawaan (sisa
+   * sinkron versi lama, lihat [mergeCatalog]) diisi ulang di sini supaya dukungan pulih tanpa
+   * menunggu tombol sinkron ditekan lagi.
+   */
   suspend fun current(): List<GatewayEntity> {
-    if (dao.count() == 0) save(bundled())
+    val stored = dao.all()
+    if (stored.isEmpty()) {
+      save(baseline)
+      return dao.all()
+    }
+    val present = stored.mapTo(HashSet()) { it.key }
+    val missing = baseline.filter { it.key !in present }
+    if (missing.isEmpty()) return stored
+    val now = System.currentTimeMillis()
+    dao.upsert(missing.map { it.toEntity(now) })
     return dao.all()
   }
 
@@ -44,12 +63,14 @@ class Catalog(
     context.assets.open("gateways.json").use { json.decodeFromString(it.readBytes().decodeToString()) }
 
   private suspend fun save(list: List<GatewayDto>) {
+    if (list.isEmpty()) return
     val now = System.currentTimeMillis()
-    dao.upsert(list.map { GatewayEntity(it.key, it.label, it.packages, it.patterns, it.verified, now) })
+    dao.upsert(list.map { it.toEntity(now) })
     dao.deleteMissing(list.map { it.key })
-    val validPackages = list.flatMap { it.packages }
-    settings.pruneWatched(validPackages.toSet())
-    eventDao.purgeUnmatchedPackages(validPackages)
+    val validPackages = list.flatMap { it.packages }.toSet()
+    settings.pruneWatched(validPackages)
+    // `NOT IN ()` bukan SQL yang sah: daftar kosong harus dilewati, bukan dikirim ke SQLite.
+    if (validPackages.isNotEmpty()) eventDao.purgeUnmatchedPackages(validPackages.toList())
   }
 
   /**
@@ -66,12 +87,36 @@ class Catalog(
           if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
           it.body.string()
         }
-      val list = json.decodeFromString<List<GatewayDto>>(body)
-      if (list.isEmpty()) throw IOException("katalog kosong")
-      save(list)
-      list.size
+      val remote = json.decodeFromString<List<GatewayDto>>(body)
+      if (remote.isEmpty()) throw IOException("katalog kosong")
+      // Server hanya boleh MENAMBAH atau MENIMPA entri bawaan APK, tidak menghapusnya.
+      val merged = mergeCatalog(baseline, remote)
+      save(merged)
+      merged.size
     }
   }
+}
+
+private fun GatewayDto.toEntity(syncedAt: Long) =
+  GatewayEntity(key, label, packages, patterns, verified, syncedAt)
+
+/**
+ * Gabungkan katalog bawaan APK dengan katalog server; entri server menang bila `key`-nya sama.
+ *
+ * Dulu `sync()` menyimpan daftar server apa adanya lalu memanggil `deleteMissing()`. Begitu
+ * server difokuskan ke satu gateway (DANA saja), tombol "Update Parser & Simpan ke Room"
+ * **menghapus 11 gateway lain dari Room**, mengosongkan daftar aplikasi yang dipantau
+ * (`pruneWatched`), dan membuang notifikasi pending milik package itu (`purgeUnmatchedPackages`).
+ * Hasilnya terlihat seperti sinkron gagal padahal ia justru berhasil menghapus.
+ *
+ * Aturan sekarang: daftar bawaan adalah batas bawah dukungan. Menghapus gateway dari APK berarti
+ * merilis APK baru — server tidak bisa mematikan dukungan secara diam-diam.
+ */
+internal fun mergeCatalog(baseline: List<GatewayDto>, remote: List<GatewayDto>): List<GatewayDto> {
+  val byKey = LinkedHashMap<String, GatewayDto>()
+  for (g in baseline) byKey[g.key] = g
+  for (g in remote) byKey[g.key] = g
+  return byKey.values.toList()
 }
 
 /** `http://host:8080/notification` → `http://host:8080/gateways`. */

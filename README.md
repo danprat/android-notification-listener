@@ -24,6 +24,7 @@ Pilih aplikasi pembayaran yang ingin dibaca, atur **URL Endpoint**, selesai. Set
 - **📜 Infinite Scroll dengan Paginasi:** Riwayat notifikasi di halaman Log dimuat secara bertahap (*batch 20 item per load*) sehingga tetap cepat dan efisien.
 - **🛠️ Tombol "Update Parser & Simpan ke Room":** Mengunduh aturan regex parser dari `qris-server` dan menyimpannya secara permanen ke database lokal **Room DB** HP untuk dukungan offline.
 - **🛡️ Strictly Active Catalog & Auto-Pruning:** Pembaca notifikasi memfilter secara ketat aplikasi yang aktif di katalog server. Aplikasi di luar katalog (seperti notifikasi promo atau driver) diabaikan secara otomatis.
+- **📦 Katalog Bawaan = Batas Bawah:** `GET /gateways` hanya bisa **menambah atau menimpa** entri, tidak pernah menghapus. Kalau server difokuskan ke satu gateway, 11 gateway lain yang dibawa APK tetap ada di Room dan tidak ada notifikasi pending yang dibuang.
 - **⚡ Reliable Outbox Pattern (Anti Loss):** Notifikasi selalu disimpan ke Room DB lokal terlebih dahulu sebelum dikirim. Jika sinyal mati atau aplikasi dimatikan OS, notifikasi tersimpan aman dan dikirim otomatis saat online kembali.
 - **🩺 Self-Diagnostic Tool ("Tes Sekarang"):** Fitur `ListenerProbe` untuk membuktikan apakah listener aktif dan ter-bind oleh sistem Android, lengkap dengan bantuan pintasan *Autostart*, *Optimasi Baterai*, dan panduan vendor HP (*Don'tKillMyApp*).
 - **🧹 Deduplikasi Teks Notifikasi:** `EXTRA_TEXT` dan `EXTRA_BIG_TEXT` digabung tanpa mengulang isi yang sama. Banyak aplikasi (termasuk Mitra Bukalapak) mengisi keduanya identik; penggabungan naif menghasilkan teks dobel yang membengkakkan outbox dan merusak indeks dedup.
@@ -100,7 +101,7 @@ Masukkan entri ke `gateways.json` di sisi server (atau `app/src/main/assets/gate
 
 ## 🐛 Jebakan yang Sudah Diketahui
 
-Tiga bug berikut ditemukan lewat pengujian pada perangkat nyata (realme RMX1851, Android 11) dan **tidak terlihat dari membaca kode saja**.
+Bug-bug berikut ditemukan lewat pengujian pada perangkat nyata (realme RMX1851, Android 11) dan **tidak terlihat dari membaca kode saja**.
 
 ### 1. Notifikasi promo bisa menyamar jadi pembayaran
 
@@ -122,7 +123,7 @@ Pembayaran transaksi INV-GR-00061CRKZ sebesar Rp1 berhasil diproses. Klik buat c
 
 Format baku Indonesia memakai titik sebagai pemisah ribuan dan koma sebagai desimal. Membuang keduanya tanpa pandang bulu membuat `Rp1.426,00` terbaca **142600**, sehingga pembayaran sah tidak akan pernah cocok dengan tagihan mana pun. `parseAmount()` sekarang memperlakukan koma sebagai desimal hanya jika di belakangnya ada 1-2 digit.
 
-> **Catatan:** `qris-server` (Go) melakukan normalisasi yang sama secara naif. Kalau server belum diperbaiki, nominal yang ditampilkan aplikasi bisa berbeda dari yang dihitung server untuk notifikasi bersen. Server tetap yang berwenang memutuskan verifikasi.
+> **Catatan:** `qris-server` (Go) dan Worker Cloudflare dulu memakai normalisasi naif yang sama. Keduanya sudah diperbaiki bersamaan dengan `Parse.kt`, jadi nominal yang ditampilkan aplikasi, dihitung server, dan dicocokkan dengan tagihan kini identik untuk notifikasi bersen.
 
 ### 3. Teks notifikasi terduplikasi
 
@@ -167,6 +168,20 @@ Katalog datang dari jaringan dan **tidak menjamin** satu package hanya diklaim s
 Sekarang `buildGatewayApps()` mereduksi daftar itu menjadi satu baris per package, dan bila beberapa gateway mengklaim package yang sama, yang `verified` didahulukan agar label pola yang benar yang ditampilkan.
 
 > **Pelajaran umum:** semua yang berasal dari `GET /gateways` harus diperlakukan sebagai input tak tepercaya. Prinsip yang sama sudah dipakai `parseAmount()` (pola malformed dilewati, bukan crash) — sekarang berlaku juga untuk daftar aplikasi.
+
+### 5. Tombol "Update Parser & Simpan ke Room" mengosongkan daftar aplikasi
+
+Gejalanya menyesatkan: pesannya **"Aturan parser berhasil diperbarui & disimpan ke Room DB"**, tapi sesudahnya tab **Aplikasi** hampir kosong, switch yang tadinya aktif mati sendiri, dan antrean notifikasi pending hilang.
+
+Penyebabnya `Catalog.save()` menyimpan daftar server apa adanya lalu memanggil `deleteMissing()`. Saat katalog server difokuskan ke satu gateway saja (`dana`), sinkron yang "berhasil" itu:
+
+- menghapus 11 gateway lain dari tabel `gateway` di Room,
+- `pruneWatched()` mengosongkan package lain dari daftar yang dibaca,
+- `purgeUnmatchedPackages()` **membuang notifikasi pending** milik package tersebut — pembayaran yang belum terkirim ikut lenyap.
+
+Sekarang `mergeCatalog()` menggabungkan `assets/gateways.json` dengan jawaban server, dan entri server menang bila `key`-nya sama. Menghapus dukungan gateway berarti merilis APK baru, bukan mengubah jawaban `/gateways`. `Catalog.current()` juga mengisi ulang entri bawaan yang hilang karena sinkron versi lama, jadi perangkat yang sudah terlanjur kena tidak perlu install ulang — cukup buka tab Aplikasi.
+
+> **Pelajaran umum:** sinkron dari jaringan tidak boleh bersifat destruktif terhadap data lokal yang belum terkirim. Kalau butuh menghapus, hapus hanya yang bisa diambil ulang dari server.
 
 ---
 
@@ -264,7 +279,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties
 | `scripts/test-receiver.py` | Penerima webhook lokal + `GET /gateways`. Memverifikasi HMAC dan mem-parse nominal, tanpa perlu `qris-server`. |
 
 ```bash
-# Uji unit (parser nominal + deduplikasi teks)
+# Uji unit (parser nominal + deduplikasi teks + fixture notifikasi nyata)
 ./gradlew testDebugUnitTest
 
 # Build, pasang, lalu beri izin listener tanpa menyentuh layar HP
@@ -273,6 +288,27 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell cmd notification allow_listener \
   com.saquone.notificationlistener/com.saquone.notificationlistener.service.SaquoneNotificationListener
 ```
+
+### Uji terhadap teks notifikasi nyata
+
+`NotifikasiNyataTest` membaca **pola dari `app/src/main/assets/gateways.json`** (katalog yang benar-benar
+dibundel ke APK) dan mencocokkannya dengan fixture `app/src/test/resources/notifikasi-nyata.json`.
+Fixture yang sama dipakai uji Worker Cloudflare, jadi parser APK dan server tidak bisa berbeda
+pendapat soal teks yang sama.
+
+Tiap kasus menyimpan catatan asal-usulnya, misalnya pembayaran sungguhan yang melunasi tagihan #4:
+
+```
+Pelanggan berhasil bayar pakai kode QR!
+Pembayaran transaksi INV-GR-00061N1U0 sebesar Rp1.688 berhasil diproses. Klik buat cek saldo kamu
+```
+
+Untuk memastikan test tidak lulus kosong, coba rusak polanya: mengganti pola Mitra dengan versi lama
+(`sebesar\s+Rp\s?…`) membuat `mitra-idr` gagal dengan `expected:<10000> but was:<null>`.
+
+> Saat menerima notifikasi yang tidak terbaca, **jangan menebak pola**. Uji teks aslinya dulu lewat
+> `POST /parse` dengan `package_name` (tidak menulis apa pun ke database), lalu tambahkan polanya ke
+> katalog bersama teks itu sebagai kasus uji baru.
 
 > `settings put secure enabled_notification_listeners` **gagal** di Android 11+ dengan `SecurityException: WRITE_SECURE_SETTINGS`. Pakai `cmd notification allow_listener` seperti di atas.
 
