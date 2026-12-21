@@ -8,6 +8,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.saquone.notificationlistener.container
 import com.saquone.notificationlistener.data.parseAmount
+import com.saquone.notificationlistener.data.parseTransactionId
 import com.saquone.notificationlistener.util.ListenerProbe
 import com.saquone.notificationlistener.work.WorkScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -109,8 +110,10 @@ class SaquoneNotificationListener : NotificationListenerService() {
     if (title.isBlank() && text.isBlank()) return false
 
     // Nominal dibaca lokal hanya untuk ditampilkan di log; server tetap menghitung ulang sendiri.
-    val amount = parseAmount(gateway.patterns, "$title $text")
-    container.outbox.enqueue(sbn.packageName, title, text, sbn.postTime, amount)
+    val body = "$title $text"
+    val amount = parseAmount(gateway.patterns, body)
+    val txId = parseTransactionId(sbn.packageName, body)
+    container.outbox.enqueue(sbn.packageName, title, text, sbn.postTime, amount, txId)
     return true
   }
 

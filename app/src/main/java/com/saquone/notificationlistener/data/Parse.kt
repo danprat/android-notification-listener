@@ -18,6 +18,16 @@ fun parseAmount(patterns: List<String>, text: String): Long? {
   return null
 }
 
+/** Extract the merchant transaction identifier when the notification exposes one. */
+fun parseTransactionId(packageName: String, text: String): String? {
+  if (packageName != "com.bukalapak.mitra") return null
+  return Regex("\\b(INV-GR-[A-Z0-9]+)\\b", RegexOption.IGNORE_CASE)
+    .find(text)
+    ?.groupValues
+    ?.getOrNull(1)
+    ?.uppercase()
+}
+
 /**
  * "1.426" -> 1426, "1.250.000" -> 1250000, "1.426,00" -> 1426.
  *

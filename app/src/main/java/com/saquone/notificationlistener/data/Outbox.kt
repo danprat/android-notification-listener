@@ -15,7 +15,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 
 /** Kontrak publik aplikasi ini — mengubahnya memecahkan integrasi orang lain. */
 @Serializable
-data class EventPayload(val package_name: String, val title: String, val text: String, val posted_at: Long)
+data class EventPayload(
+  val package_name: String,
+  val title: String,
+  val text: String,
+  val posted_at: Long,
+  val tx_id: String? = null,
+)
 
 /** Jawaban `POST /notification` di qris-server. */
 @Serializable
@@ -56,8 +62,15 @@ class Outbox internal constructor(
   /** Mencegah dua jalur flush (langsung dari listener + WorkManager / pull-to-refresh) mengirim dobel. */
   private val flushMutex = Mutex()
 
-  suspend fun enqueue(pkg: String, title: String, text: String, postedAt: Long, amount: Long?) {
-    dao.insert(Event(pkg = pkg, title = title, text = text, postedAt = postedAt, amount = amount))
+  suspend fun enqueue(
+    pkg: String,
+    title: String,
+    text: String,
+    postedAt: Long,
+    amount: Long?,
+    txId: String? = null,
+  ) {
+    dao.insert(Event(pkg = pkg, title = title, text = text, postedAt = postedAt, txId = txId, amount = amount))
   }
 
   /**
@@ -137,7 +150,15 @@ class Outbox internal constructor(
 
     private fun postHttp(endpoint: Endpoint, e: Event): Pair<Int, String> {
       val body =
-        json.encodeToString(EventPayload(package_name = e.pkg, title = e.title, text = e.text, posted_at = e.postedAt))
+        json.encodeToString(
+          EventPayload(
+            package_name = e.pkg,
+            title = e.title,
+            text = e.text,
+            posted_at = e.postedAt,
+            tx_id = e.txId,
+          )
+        )
       val request =
         Request.Builder()
           .url(endpoint.url)

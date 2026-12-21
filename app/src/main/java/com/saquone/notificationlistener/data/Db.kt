@@ -22,13 +22,21 @@ import kotlinx.coroutines.flow.Flow
  * `onListenerConnected` menyapu ulang shade di tiap rebind. Bergantung pada [postedAt] =
  * `StatusBarNotification.postTime`; kalau diganti waktu proses, dedup ikut mati.
  */
-@Entity(tableName = "event", indices = [Index(value = ["pkg", "text", "postedAt"], unique = true)])
+@Entity(
+  tableName = "event",
+  indices = [
+    Index(value = ["pkg", "text", "postedAt"], unique = true),
+    Index(value = ["pkg", "txId"], unique = true),
+  ],
+)
 data class Event(
   @PrimaryKey(autoGenerate = true) val id: Long = 0,
   val pkg: String,
   val title: String,
   val text: String,
   val postedAt: Long,
+  /** Merchant transaction ID, when exposed by the notification (e.g. INV-GR-...). */
+  val txId: String? = null,
   val status: String = PENDING,
   val attempts: Int = 0,
   val lastError: String? = null,
@@ -105,7 +113,7 @@ interface GatewayDao {
   @Query("DELETE FROM gateway WHERE key NOT IN (:keep)") suspend fun deleteMissing(keep: List<String>)
 }
 
-@Database(entities = [Event::class, GatewayEntity::class], version = 3, exportSchema = false)
+@Database(entities = [Event::class, GatewayEntity::class], version = 4, exportSchema = false)
 @TypeConverters(StringListConverter::class)
 abstract class Db : RoomDatabase() {
   abstract fun events(): EventDao
@@ -139,9 +147,17 @@ abstract class Db : RoomDatabase() {
         }
       }
 
+    private val MIGRATION_3_4 =
+      object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL("ALTER TABLE event ADD COLUMN txId TEXT")
+          db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_event_pkg_txId ON event(pkg, txId)")
+        }
+      }
+
     fun open(context: Context): Db =
       Room.databaseBuilder(context, Db::class.java, "listener.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
         .build()
   }
 }
