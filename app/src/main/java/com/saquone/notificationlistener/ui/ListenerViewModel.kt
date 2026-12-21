@@ -7,10 +7,13 @@ import com.saquone.notificationlistener.container
 import com.saquone.notificationlistener.data.Endpoint
 import com.saquone.notificationlistener.data.Event
 import com.saquone.notificationlistener.data.GatewayEntity
+import com.saquone.notificationlistener.service.KeepAliveService
 import com.saquone.notificationlistener.util.DeviceHealthChecks
+import com.saquone.notificationlistener.util.DozeController
 import com.saquone.notificationlistener.util.ListenerProbe
 import com.saquone.notificationlistener.util.OemGuidance
 import com.saquone.notificationlistener.work.WorkScheduler
+import android.content.pm.PackageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +22,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
 
 /** Satu aplikasi gateway: sudah terpasang atau belum, dan sedang dibaca atau tidak. */
 data class GatewayApp(
@@ -36,6 +40,11 @@ data class UiState(
   val endpointLoaded: Boolean = false,
   val listenerEnabled: Boolean = false,
   val batteryExempt: Boolean = false,
+  val keepAliveEnabled: Boolean = false,
+  val keepAliveRunning: Boolean = false,
+  val shizukuStatus: DozeController.ShizukuStatus = DozeController.ShizukuStatus.NOT_INSTALLED,
+  val shizukuAntiDozeEnabled: Boolean = false,
+  val deepDozeDisabled: Boolean? = null,
   val probe: ListenerProbe.Result? = null,
   val probeRunning: Boolean = false,
   val apps: List<GatewayApp> = emptyList(),
@@ -66,6 +75,19 @@ class ListenerViewModel(app: Application) : AndroidViewModel(app) {
 
   val oemTip: OemGuidance.OemTip = OemGuidance.forManufacturer()
 
+  private val shizukuBinderReceived = Shizuku.OnBinderReceivedListener { refreshShizukuState() }
+  private val shizukuBinderDead = Shizuku.OnBinderDeadListener { refreshShizukuState() }
+  private val shizukuPermissionListener =
+    Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+      if (requestCode != DozeController.REQUEST_CODE_SHIZUKU) return@OnRequestPermissionResultListener
+      if (grantResult == PackageManager.PERMISSION_GRANTED) {
+        _state.update { it.copy(message = "Izin Shizuku diberikan.") }
+      } else {
+        _state.update { it.copy(message = "Izin Shizuku ditolak.") }
+      }
+      refreshShizukuState()
+    }
+
   init {
     viewModelScope.launch {
       container.settings.endpoint.collect { e -> _state.update { it.copy(endpoint = e, endpointLoaded = true) } }
@@ -79,8 +101,27 @@ class ListenerViewModel(app: Application) : AndroidViewModel(app) {
     }
     viewModelScope.launch { container.events.pendingCount().collect { c -> _state.update { it.copy(pendingCount = c) } } }
     viewModelScope.launch { container.settings.watched.collect { refreshApps(it) } }
+    viewModelScope.launch { container.settings.keepAlive.collect { on -> _state.update { it.copy(keepAliveEnabled = on) } } }
+    viewModelScope.launch {
+      container.settings.shizukuAntiDoze.collect { on -> _state.update { it.copy(shizukuAntiDozeEnabled = on) } }
+    }
+    viewModelScope.launch { KeepAliveService.running.collect { alive -> _state.update { it.copy(keepAliveRunning = alive) } } }
     viewModelScope.launch { syncCatalog(silent = true) }
+    runCatching {
+      Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceived)
+      Shizuku.addBinderDeadListener(shizukuBinderDead)
+      Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
+    }
     WorkScheduler.schedulePeriodic(app)
+  }
+
+  override fun onCleared() {
+    runCatching {
+      Shizuku.removeBinderReceivedListener(shizukuBinderReceived)
+      Shizuku.removeBinderDeadListener(shizukuBinderDead)
+      Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+    }
+    super.onCleared()
   }
 
   fun loadMoreEvents() {
@@ -132,6 +173,64 @@ class ListenerViewModel(app: Application) : AndroidViewModel(app) {
         listenerEnabled = DeviceHealthChecks.isNotificationListenerEnabled(context),
         batteryExempt = DeviceHealthChecks.isIgnoringBatteryOptimizations(context),
       )
+    }
+    refreshShizukuState()
+    viewModelScope.launch {
+      if (container.settings.keepAliveNow() && !KeepAliveService.running.value) {
+        KeepAliveService.start(context)
+      }
+    }
+  }
+
+  private fun refreshShizukuState() {
+    val context = getApplication<Application>()
+    viewModelScope.launch {
+      val (status, disabled) =
+        withContext(Dispatchers.IO) {
+          val s = DozeController.status(context)
+          val d = if (s == DozeController.ShizukuStatus.READY) DozeController.isDeepDozeDisabled(context) else null
+          s to d
+        }
+      _state.update { it.copy(shizukuStatus = status, deepDozeDisabled = disabled) }
+    }
+  }
+
+  fun setShizukuAntiDoze(disableDoze: Boolean) {
+    val context = getApplication<Application>()
+    viewModelScope.launch {
+      container.settings.setShizukuAntiDoze(disableDoze)
+      val result = withContext(Dispatchers.IO) { DozeController.setDozeDisabled(context, disableDoze) }
+      val msg =
+        result.fold(
+          onSuccess = { off ->
+            if (off) "Deep & Light Doze dimatikan lewat Shizuku (layar tetap mati total)."
+            else "Doze dikembalikan ke normal sistem."
+          },
+          onFailure = { e -> "Gagal mengatur Doze via Shizuku: ${e.message ?: "kesalahan tidak diketahui"}" },
+        )
+      _state.update { it.copy(message = msg) }
+      refreshShizukuState()
+    }
+  }
+
+  fun requestShizukuPermission() = DozeController.requestPermission()
+
+  fun openShizukuOrDownload() = DozeController.openShizukuOrDownload(getApplication())
+
+  fun setKeepAlive(enabled: Boolean) {
+    viewModelScope.launch {
+      container.settings.setKeepAlive(enabled)
+      val context = getApplication<Application>()
+      if (enabled) {
+        val started = KeepAliveService.start(context)
+        val msg =
+          if (started) "Mode Siaga aktif — CPU & Wi-Fi dijaga tetap bangun saat layar mati."
+          else "Mode Siaga disimpan, tapi OS menolak layanan latar belakang. Matikan optimasi baterai dulu."
+        _state.update { it.copy(message = msg) }
+      } else {
+        KeepAliveService.stop(context)
+        _state.update { it.copy(message = "Mode Siaga dimatikan.") }
+      }
     }
   }
 
@@ -191,7 +290,7 @@ class ListenerViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   fun flushNow() {
-    WorkScheduler.flushNow(getApplication())
+    WorkScheduler.flushNow(getApplication(), replace = true)
     _state.update { it.copy(message = "Pengiriman dijadwalkan.") }
   }
 

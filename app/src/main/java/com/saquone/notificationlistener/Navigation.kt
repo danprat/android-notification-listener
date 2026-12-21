@@ -20,6 +20,7 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.saquone.notificationlistener.ui.AppsScreen
+import com.saquone.notificationlistener.ui.DarkStandbyScreen
 import com.saquone.notificationlistener.ui.ListenerViewModel
 import com.saquone.notificationlistener.ui.LogsScreen
 import com.saquone.notificationlistener.ui.OemGuideScreen
@@ -113,9 +114,11 @@ fun MainNavigation() {
             bottomBar,
             onOpenSetup = { backStack.add(Setup) },
             onOpenOemGuide = { url -> backStack.add(OemGuide(url)) },
+            onOpenDarkStandby = { backStack.add(DarkStandby) },
           )
         }
         entry<OemGuide> { key -> OemGuideScreen(key.url, onBack = { backStack.removeLastOrNull() }) }
+        entry<DarkStandby> { DarkStandbyScreen(state = state, onExit = { backStack.removeLastOrNull() }) }
         entry<Apps> { AppsScreen(state, viewModel, bottomBar) }
         entry<Logs> { LogsScreen(state, viewModel, bottomBar) }
         entry<Setup> {

@@ -13,3 +13,5 @@ import kotlinx.serialization.Serializable
 @Serializable data object Setup : NavKey
 
 @Serializable data class OemGuide(val url: String) : NavKey
+
+@Serializable data object DarkStandby : NavKey

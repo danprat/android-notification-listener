@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -22,7 +23,10 @@ import java.util.concurrent.TimeUnit
 
 class FlushWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
   override suspend fun doWork(): Result {
-    applicationContext.container.outbox.flush()
+    val report = applicationContext.container.outbox.flush()
+    if (report.hasFailures && runAttemptCount < MAX_RETRY_ATTEMPTS) {
+      return Result.retry()
+    }
     return Result.success()
   }
 
@@ -73,23 +77,29 @@ class FlushWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
   private companion object {
     const val CHANNEL_ID = "flush_outbox"
     const val NOTIFICATION_ID = 1
+    const val MAX_RETRY_ATTEMPTS = 5
   }
 }
 
 object WorkScheduler {
 
   /**
-   * `KEEP`: flush yang sudah antre akan ikut mengambil baris baru (membaca 50 sekaligus).
+   * Default `KEEP`: flush yang sedang berjalan sudah menguras ulang baris baru (loop di [Outbox.flush]),
+   * sementara kalau worker sedang menunggu backoff retry, `replace = true` (dari tombol manual user)
+   * memaksa percobaan ulang langsung tanpa menunggu timer backoff.
+   *
    * `RUN_AS_NON_EXPEDITED_WORK_REQUEST` supaya kerjaannya tetap jalan saat kuota expedited habis —
    * `DROP_WORK_REQUEST` akan membuangnya diam-diam.
    */
-  fun flushNow(context: Context) {
+  fun flushNow(context: Context, replace: Boolean = false) {
     val request =
       OneTimeWorkRequestBuilder<FlushWorker>()
         .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
         .setConstraints(NETWORK_REQUIRED)
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
         .build()
-    WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_FLUSH, ExistingWorkPolicy.KEEP, request)
+    val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+    WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_FLUSH, policy, request)
   }
 
   /** 15 menit = minimum WorkManager untuk kerja periodik. */

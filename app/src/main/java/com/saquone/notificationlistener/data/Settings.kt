@@ -1,6 +1,7 @@
 package com.saquone.notificationlistener.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -24,9 +25,27 @@ class Settings(private val context: Context) {
   /** Package yang notifikasinya diteruskan. Kosong = tidak ada yang dibaca. */
   val watched: Flow<Set<String>> = context.dataStore.data.map { it[WATCHED] ?: emptySet() }
 
+  /** Mode Siaga (Anti-Sleep): jaga proses, CPU, dan Wi-Fi tetap bangun saat layar mati. */
+  val keepAlive: Flow<Boolean> = context.dataStore.data.map { it[KEEP_ALIVE] ?: false }
+
+  /** Preferensi Anti-Doze otomatis lewat Shizuku (`cmd deviceidle disable`). */
+  val shizukuAntiDoze: Flow<Boolean> = context.dataStore.data.map { it[SHIZUKU_ANTI_DOZE] ?: false }
+
   suspend fun endpointNow(): Endpoint = endpoint.first()
 
   suspend fun watchedNow(): Set<String> = watched.first()
+
+  suspend fun keepAliveNow(): Boolean = keepAlive.first()
+
+  suspend fun shizukuAntiDozeNow(): Boolean = shizukuAntiDoze.first()
+
+  suspend fun setKeepAlive(enabled: Boolean) {
+    context.dataStore.edit { it[KEEP_ALIVE] = enabled }
+  }
+
+  suspend fun setShizukuAntiDoze(enabled: Boolean) {
+    context.dataStore.edit { it[SHIZUKU_ANTI_DOZE] = enabled }
+  }
 
   suspend fun saveEndpoint(url: String, secret: String) {
     context.dataStore.edit {
@@ -66,6 +85,8 @@ class Settings(private val context: Context) {
     val URL = stringPreferencesKey("endpoint_url")
     val SECRET = stringPreferencesKey("endpoint_secret")
     val WATCHED = stringSetPreferencesKey("watched_packages")
+    val KEEP_ALIVE = booleanPreferencesKey("keep_alive_enabled")
+    val SHIZUKU_ANTI_DOZE = booleanPreferencesKey("shizuku_anti_doze_enabled")
     val CATALOG = stringPreferencesKey("catalog_json")
     val CATALOG_AT = longPreferencesKey("catalog_synced_at")
   }

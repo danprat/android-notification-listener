@@ -68,8 +68,8 @@ object ListenerProbe {
     return Result.NOT_DELIVERED
   }
 
+  internal const val NOTIFICATION_ID = 4711
   private const val CHANNEL_ID = "listener_selftest"
-  private const val NOTIFICATION_ID = 4711
   private const val TIMEOUT_MILLIS = 3_000L
   private const val POLL_INTERVAL_MILLIS = 100L
 }

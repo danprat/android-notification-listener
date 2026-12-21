@@ -79,6 +79,8 @@ dependencies {
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.okhttp)
   implementation(libs.kotlinx.serialization.json)
+  implementation(libs.shizuku.api)
+  implementation(libs.shizuku.provider)
 
   testImplementation(libs.junit)
 }

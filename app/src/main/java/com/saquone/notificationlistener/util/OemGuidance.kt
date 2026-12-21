@@ -51,12 +51,20 @@ object OemGuidance {
             "Pengaturan → Perawatan baterai & perangkat → Baterai → Batasan latar belakang, pastikan " +
               "aplikasi ini tidak masuk daftar \"Tidur mendalam\"."
         slug.contains("oppo") ->
-          "Oppo" to "Pengaturan baterai → aplikasi ini, izinkan \"Autostart\" dan matikan optimasi baterai."
+          "Oppo" to
+            "Pengaturan → Baterai → Pengaturan lanjutan: matikan \"Pengoptimalan siaga tidur\" (Sleep " +
+              "standby optimization) dan \"Pembekuan cepat aplikasi\" (App Quick Freeze) untuk Saquone & " +
+              "aplikasi merchant (DANA/Mitra). Di info aplikasi, aktifkan \"Autostart\", \"Izinkan " +
+              "aktivitas latar belakang\", lalu kunci di Recent Apps."
         slug.contains("vivo") ->
           "Vivo" to
             "Pengaturan baterai → aplikasi ini, izinkan \"Autostart tinggi\" dan matikan optimasi baterai."
         slug.contains("realme") ->
-          "Realme" to "Pengaturan baterai → aplikasi ini, izinkan \"Autostart\" dan matikan optimasi baterai."
+          "Realme" to
+            "Pengaturan → Baterai → Pengaturan lanjutan: matikan \"Pengoptimalan siaga tidur\" (Sleep " +
+              "standby optimization) dan \"Pembekuan cepat aplikasi\" (App Quick Freeze) untuk Saquone & " +
+              "aplikasi merchant (DANA/Mitra). Di info aplikasi, aktifkan \"Autostart\", \"Izinkan " +
+              "aktivitas latar belakang\", lalu kunci di Recent Apps."
         else ->
           manufacturer.trim().ifBlank { "Perangkat ini" } to
             "Sebagian pabrikan membatasi aplikasi latar belakang demi hemat baterai. Kecualikan aplikasi ini " +

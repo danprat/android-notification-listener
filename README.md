@@ -169,7 +169,7 @@ Sekarang `buildGatewayApps()` mereduksi daftar itu menjadi satu baris per packag
 
 > **Pelajaran umum:** semua yang berasal dari `GET /gateways` harus diperlakukan sebagai input tak tepercaya. Prinsip yang sama sudah dipakai `parseAmount()` (pola malformed dilewati, bukan crash) — sekarang berlaku juga untuk daftar aplikasi.
 
-### 5. Tombol "Update Parser & Simpan ke Room" mengosongkan daftar aplikasi
+### 6. Tombol "Update Parser & Simpan ke Room" mengosongkan daftar aplikasi
 
 Gejalanya menyesatkan: pesannya **"Aturan parser berhasil diperbarui & disimpan ke Room DB"**, tapi sesudahnya tab **Aplikasi** hampir kosong, switch yang tadinya aktif mati sendiri, dan antrean notifikasi pending hilang.
 
@@ -182,6 +182,25 @@ Penyebabnya `Catalog.save()` menyimpan daftar server apa adanya lalu memanggil `
 Sekarang `mergeCatalog()` menggabungkan `assets/gateways.json` dengan jawaban server, dan entri server menang bila `key`-nya sama. Menghapus dukungan gateway berarti merilis APK baru, bukan mengubah jawaban `/gateways`. `Catalog.current()` juga mengisi ulang entri bawaan yang hilang karena sinkron versi lama, jadi perangkat yang sudah terlanjur kena tidak perlu install ulang — cukup buka tab Aplikasi.
 
 > **Pelajaran umum:** sinkron dari jaringan tidak boleh bersifat destruktif terhadap data lokal yang belum terkirim. Kalau butuh menghapus, hapus hanya yang bisa diambil ulang dari server.
+
+### 7. Notifikasi Mitra Bukalapak tertahan saat layar mati (Deep Doze & FCM `priority=NORMAL`)
+
+Gejalanya sangat menipu: Wi-Fi tetap menyala, `SaquoneNotificationListener` ter-bind, dan `KeepAliveService` aktif, tetapi notifikasi pembayaran baru muncul (dan langsung terverifikasi dalam <1 detik) **begitu layar HP dinyalakan**.
+
+Penyebabnya dibuktikan dari `dumpsys activity service com.google.android.gms/.gcm.GcmService` di realme RMX1851 (Android 11):
+
+1. **Mitra Bukalapak mengirim push pembayaran sebagai `priority=NORMAL`** (bukan `HIGH`).
+2. **Realme/ColorOS masuk Deep Doze (`deep-idle`) hanya ~3 menit setelah layar mati** (jauh lebih cepat dari AOSP ~60 menit), lalu Google Play Services mengirim **`enter doze bit`** ke `mtalk.google.com`.
+3. Begitu *doze bit* aktif, **server FCM Google sendiri yang menahan semua push `priority=NORMAL`** sampai HP keluar dari Deep Doze — tidak ada `WakeLock`, `WifiLock`, atau *Foreground Service* aplikasi biasa yang bisa mencegah `DeviceIdleController` masuk `deep-idle` saat layar mati dan tidak dicas.
+
+Tiga jalan keluar yang benar-benar menembus masalah ini untuk HP siaga pembayaran:
+
+- **Colok charger terus (paling ideal & tahan restart):** saat `mCharging=true`, Android menonaktifkan Doze secara otomatis dengan layar tetap mati total.
+- **Toggle "Anti-Doze (Shizuku)" di tab Status (layar mati total, tanpa Mac):** menjalankan `cmd deviceidle disable`/`enable` langsung dari APK lewat [Shizuku](https://shizuku.rikka.app/) (bisa dinyalakan di HP lewat *Wireless Debugging* di Android 11+). Bila toggle ON, Deep Doze otomatis dimatikan lagi setiap Shizuku kembali aktif setelah restart.
+- **Matikan Doze lewat ADB (`./scripts/standby-adb.sh`):** menjalankan `adb shell dumpsys deviceidle disable` (non-root) sehingga layar tetap mati total sementara push `priority=NORMAL` turun dalam ~130 ms (perlu dijalankan ulang bila HP di-restart).
+- **Layar Siaga Gelap (mandiri di dalam aplikasi):** tombol **"Buka Layar Siaga Gelap"** di kartu **Mode Siaga Pembayaran** tab Status menjaga layar hitam pekat `#000000` pada kecerahan 1% (`FLAG_KEEP_SCREEN_ON`) agar Android tidak pernah masuk Deep Doze tanpa butuh charger maupun ADB.
+
+> **Yang sudah diuji dan TIDAK mempan di Realme RMX1851 (Android 11):** memperpanjang `Settings.Global.device_idle_constants` menjadi 7 hari (lewat `WRITE_SECURE_SETTINGS`) tetap diterobos oleh fitur bawaan ColorOS **`Smartdoze:check` + `DeviceIdleHelper`** (UID 1000) dalam ~5 menit setelah layar mati, lalu `GcmService` kembali masuk doze (`mState=IDLE mLightState=OVERRIDE`). Karena itu opsi tersebut dihapus dari aplikasi agar tidak menyesatkan.
 
 ---
 
@@ -276,6 +295,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties
 | Skrip | Kegunaan |
 |---|---|
 | `scripts/recon-mitra.sh` | Membaca notifikasi langsung dari HP via ADB untuk menemukan package, teks, dan channel. Jalankan `--watch` lalu bayar QRIS. |
+| `scripts/standby-adb.sh` | Mematikan Deep/Light Doze via ADB (`dumpsys deviceidle disable`) & memeriksa status listener, Mode Siaga, dan outbox pada HP kasir siaga. |
 | `scripts/test-receiver.py` | Penerima webhook lokal + `GET /gateways`. Memverifikasi HMAC dan mem-parse nominal, tanpa perlu `qris-server`. |
 
 ```bash

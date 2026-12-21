@@ -2,6 +2,8 @@ package com.saquone.notificationlistener.service
 
 import android.app.Notification
 import android.content.ComponentName
+import android.content.Context
+import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.saquone.notificationlistener.container
@@ -15,15 +17,24 @@ import kotlinx.coroutines.launch
 
 /**
  * Menyimpan notifikasi ke Room SEBELUM apa pun menyentuh jaringan. Offline atau proses mati tepat
- * setelahnya = tidak ada yang hilang. Tidak ada parsing di sini; teks mentah diteruskan apa adanya.
+ * setelahnya = tidak ada yang hilang.
+ *
+ * Saat layar mati, sistem hanya menahan CPU selama [onNotificationPosted] berjalan sinkron. Karena
+ * proses baca DB dan pengiriman dilakukan di coroutine, kita mengambil `PARTIAL_WAKE_LOCK` singkat
+ * secara sinkron sebelum meluncurkan coroutine, langsung mencoba kirim ([Outbox.flush]), lalu jatuh
+ * ke [WorkScheduler.flushNow] hanya bila pengiriman langsung gagal.
  */
 class SaquoneNotificationListener : NotificationListenerService() {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   override fun onNotificationPosted(sbn: StatusBarNotification) {
-    if (handleProbe(sbn)) return
-    scope.launch { ingest(sbn) }
+    if (handleOwnNotification(sbn)) return
+    launchWithWakeLock("ingest") {
+      if (ingest(sbn)) {
+        flushDirectOrSchedule()
+      }
+    }
   }
 
   /**
@@ -32,43 +43,101 @@ class SaquoneNotificationListener : NotificationListenerService() {
    * [onNotificationPosted] hanya dipanggil untuk notifikasi baru. Duplikat ditangani unique index.
    */
   override fun onListenerConnected() {
-    scope.launch {
-      val active = runCatching { activeNotifications }.getOrNull() ?: return@launch
+    isConnected = true
+    launchWithWakeLock("sweep") {
+      val active = runCatching { activeNotifications }.getOrNull().orEmpty()
       for (sbn in active) {
-        if (handleProbe(sbn)) continue
+        if (handleOwnNotification(sbn)) continue
         ingest(sbn)
       }
+      flushDirectOrSchedule()
     }
   }
 
   override fun onListenerDisconnected() {
-    requestRebind(ComponentName(this, SaquoneNotificationListener::class.java))
+    isConnected = false
+    requestRebind(this)
   }
 
-  /** Notifikasi milik sendiri = probe [ListenerProbe]. Ditandai, dibatalkan, tidak diteruskan. */
-  private fun handleProbe(sbn: StatusBarNotification): Boolean {
+  /**
+   * Notifikasi milik aplikasi ini tidak pernah diteruskan ke server.
+   *
+   * Hanya notifikasi tes milik [ListenerProbe] (ID [ListenerProbe.NOTIFICATION_ID]) yang ditandai
+   * terbaca dan dibatalkan — notifikasi layanan sendiri seperti Mode Siaga (`KeepAliveService`) dan
+   * `FlushWorker` harus dibiarkan tetap tampil dan tidak boleh mencemari hasil probe.
+   */
+  private fun handleOwnNotification(sbn: StatusBarNotification): Boolean {
     if (sbn.packageName != packageName) return false
-    ListenerProbe.markSeen(System.currentTimeMillis())
-    runCatching { cancelNotification(sbn.key) }
+    if (sbn.id == ListenerProbe.NOTIFICATION_ID) {
+      ListenerProbe.markSeen(System.currentTimeMillis())
+      runCatching { cancelNotification(sbn.key) }
+    }
     return true
   }
 
-  private suspend fun ingest(sbn: StatusBarNotification) {
+  private fun launchWithWakeLock(tagSuffix: String, block: suspend () -> Unit) {
+    val pm = getSystemService(POWER_SERVICE) as? PowerManager
+    val wakeLock =
+      runCatching {
+        pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Saquone:$tagSuffix")?.apply {
+          setReferenceCounted(false)
+          acquire(INGEST_WAKELOCK_TIMEOUT_MS)
+        }
+      }.getOrNull()
+    scope.launch {
+      try {
+        block()
+      } finally {
+        if (wakeLock?.isHeld == true) {
+          runCatching { wakeLock.release() }
+        }
+      }
+    }
+  }
+
+  /** @return true jika notifikasi cocok dengan katalog & aplikasi terpantau lalu masuk outbox. */
+  private suspend fun ingest(sbn: StatusBarNotification): Boolean {
     val activeGateways = container.catalog.current()
-    val gateway = activeGateways.firstOrNull { sbn.packageName in it.packages } ?: return
-    if (sbn.packageName !in container.settings.watchedNow()) return
+    val gateway = activeGateways.firstOrNull { sbn.packageName in it.packages } ?: return false
+    if (sbn.packageName !in container.settings.watchedNow()) return false
     val extras = sbn.notification.extras
     val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
     val text = joinBodyText(
       extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
       extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
     )
-    if (title.isBlank() && text.isBlank()) return
+    if (title.isBlank() && text.isBlank()) return false
 
     // Nominal dibaca lokal hanya untuk ditampilkan di log; server tetap menghitung ulang sendiri.
     val amount = parseAmount(gateway.patterns, "$title $text")
     container.outbox.enqueue(sbn.packageName, title, text, sbn.postTime, amount)
-    WorkScheduler.flushNow(applicationContext)
+    return true
+  }
+
+  /**
+   * Coba kirim langsung selagi proses dan wake lock aktif agar tidak tertunda kuota expedited/Doze
+   * WorkManager. Jika jaringan sedang mati/gagal, serahkan ke WorkManager untuk retry otomatis.
+   */
+  private suspend fun flushDirectOrSchedule() {
+    val report = container.outbox.flush()
+    if (report.hasFailures) {
+      WorkScheduler.flushNow(applicationContext)
+    }
+  }
+
+  companion object {
+    @Volatile var isConnected: Boolean = false
+      private set
+
+    private const val INGEST_WAKELOCK_TIMEOUT_MS = 20_000L
+
+    fun requestRebind(context: Context) {
+      runCatching {
+        NotificationListenerService.requestRebind(
+          ComponentName(context.applicationContext, SaquoneNotificationListener::class.java)
+        )
+      }
+    }
   }
 }
 
