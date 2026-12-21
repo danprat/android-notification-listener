@@ -1,0 +1,45 @@
+# Redroid: Android-in-container untuk menjalankan Mitra Bukalapak 24/7 di VPS.
+#
+# PRASYARAT KERAS (dicek dari APK v2.83.0):
+#   - com.bukalapak.mitra HANYA punya ABI arm64-v8a (split_config.arm64_v8a.apk,
+#     berisi libsigner.so). Di host x86_64 lib itu tidak bisa di-load tanpa
+#     translasi ARM, dan libsigner kemungkinan dipakai saat login/transaksi.
+#     => gunakan VPS ARM64 (Hetzner CAX / Oracle Ampere A1 / GCP T2A).
+#
+# Verifikasi tag image yang tersedia untuk arsitektur host Anda SEBELUM jalan:
+#   docker manifest inspect redroid/redroid:13.0.0-latest | grep architecture
+#   docker manifest inspect redroid/redroid:13.0.0_64only-latest | grep architecture
+# Jangan menebak tag — redroid menerbitkan tag berbeda per arsitektur.
+
+services:
+  redroid:
+    # Ganti sesuai hasil `docker manifest inspect` di atas.
+    image: ${REDROID_TAG:-redroid/redroid:13.0.0-latest}
+    container_name: mitra-android
+    restart: unless-stopped
+    # Privileged WAJIB: container memount binderfs & butuh akses device.
+    privileged: true
+    # adb HANYA di loopback. Jangan pernah 0.0.0.0:5555 — itu shell tanpa password
+    # ke Android yang sudah login akun merchant Anda.
+    ports:
+      - "127.0.0.1:5555:5555"
+    volumes:
+      # SELURUH state Android (akun, sesi Mitra, GMS, notifikasi) ada di sini.
+      # Backup folder ini = tidak perlu login OTP ulang saat container dibuat ulang.
+      - ./data:/data
+    command:
+      # 720x1280 cukup untuk Mitra dan jauh lebih ringan daripada 1080p.
+      - androidboot.redroid_width=720
+      - androidboot.redroid_height=1280
+      - androidboot.redroid_dpi=320
+      - androidboot.redroid_fps=30
+      # guest = software rendering (VPS tanpa GPU). host hanya bila ada /dev/dri.
+      - androidboot.redroid_gpu_mode=guest
+      - androidboot.use_memfd=true
+    # Batasi supaya container tidak menghabiskan VPS saat Android GC/kompilasi:
+    # ukuran data Mitra + GMS realistis 6-10 GB setelah dipakai beberapa bulan.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

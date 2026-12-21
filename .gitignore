@@ -16,3 +16,8 @@
 local.properties
 *.apk
 *.aab
+
+# Redroid: state Android (akun merchant, sesi, GMS) dan split APK hasil tarik dari
+# perangkat. Besar dan sensitif — jangan pernah masuk repo.
+/deploy/redroid/data
+/deploy/redroid/apks
