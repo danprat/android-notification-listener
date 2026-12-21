@@ -14,20 +14,48 @@ Pilih aplikasi pembayaran yang ingin dibaca, atur **URL Endpoint**, selesai. Set
 
 ---
 
+## 📑 Daftar Isi
+
+- [Fitur Utama](#-fitur-utama)
+- [Cara Penggunaan](#-cara-penggunaan)
+- [Arsitektur & Alur Kerja](#-arsitektur--alur-kerja)
+- [Mode Siaga Pembayaran (Layar Mati 24/7)](#-mode-siaga-pembayaran-layar-mati-247)
+  - [Perbandingan 4 Metode Anti-Deep-Doze](#perbandingan-4-metode-anti-deep-doze)
+  - [Setup Shizuku (Toggle Anti-Doze di Dalam APK)](#setup-shizuku-toggle-anti-doze-di-dalam-apk)
+  - [Checklist Pengaturan Realme / ColorOS](#checklist-pengaturan-realme--coloros)
+- [Aplikasi Gateway & Katalog](#️-aplikasi-gateway--katalog)
+- [Menambah Gateway Baru](#-menambah-gateway-baru-riset-dulu-baru-tulis-pola)
+- [Jebakan yang Sudah Diketahui](#-jebakan-yang-sudah-diketahui)
+- [Format HTTP Webhook Payload](#-format-http-webhook-payload)
+- [Server Pasangan Resmi](#-server-pasangan-resmi)
+- [Struktur Proyek](#-struktur-proyek)
+- [Kompilasi, Build & Pengujian](#️-kompilasi-build--pengujian)
+- [Hak Akses / Izin (Permissions)](#-hak-akses--izin-permissions)
+- [Lisensi](#-lisensi)
+
+---
+
 ## 🌟 Fitur Utama
 
 - **🎨 Material Design 3 & Material You (Dynamic Colors):** Tampilan visual modern yang menyesuaikan warna wallpaper HP secara otomatis di Android 12+ (HyperOS, OneUI, Pixel UI).
-- **🎬 Material Motion Navigation:** Transisi perpindahan layar yang mulus dengan standar *Material 3 Shared Axis (X)* dan dukungan *Predictive Back Gesture*.
-- **🔄 Pull-To-Refresh (Usap LAYAR ke Bawah):**
-  - **Di Halaman Aplikasi:** Mengusap ke bawah langsung mengambil katalog gateway terbaru dari `qris-server` (`GET /gateways`).
-  - **Di Halaman Log:** Mengusap ke bawah memicu *Flush & Sync Penuh* untuk mengirimkan antrean notifikasi pending dan memperbarui status verifikasi dari server secara *real-time*.
-- **📜 Infinite Scroll dengan Paginasi:** Riwayat notifikasi di halaman Log dimuat secara bertahap (*batch 20 item per load*) sehingga tetap cepat dan efisien.
-- **🛠️ Tombol "Update Parser & Simpan ke Room":** Mengunduh aturan regex parser dari `qris-server` dan menyimpannya secara permanen ke database lokal **Room DB** HP untuk dukungan offline.
-- **🛡️ Strictly Active Catalog & Auto-Pruning:** Pembaca notifikasi memfilter secara ketat aplikasi yang aktif di katalog server. Aplikasi di luar katalog (seperti notifikasi promo atau driver) diabaikan secara otomatis.
-- **📦 Katalog Bawaan = Batas Bawah:** `GET /gateways` hanya bisa **menambah atau menimpa** entri, tidak pernah menghapus. Kalau server difokuskan ke satu gateway, 11 gateway lain yang dibawa APK tetap ada di Room dan tidak ada notifikasi pending yang dibuang.
-- **⚡ Reliable Outbox Pattern (Anti Loss):** Notifikasi selalu disimpan ke Room DB lokal terlebih dahulu sebelum dikirim. Jika sinyal mati atau aplikasi dimatikan OS, notifikasi tersimpan aman dan dikirim otomatis saat online kembali.
-- **🩺 Self-Diagnostic Tool ("Tes Sekarang"):** Fitur `ListenerProbe` untuk membuktikan apakah listener aktif dan ter-bind oleh sistem Android, lengkap dengan bantuan pintasan *Autostart*, *Optimasi Baterai*, dan panduan vendor HP (*Don'tKillMyApp*).
-- **🧹 Deduplikasi Teks Notifikasi:** `EXTRA_TEXT` dan `EXTRA_BIG_TEXT` digabung tanpa mengulang isi yang sama. Banyak aplikasi (termasuk Mitra Bukalapak) mengisi keduanya identik; penggabungan naif menghasilkan teks dobel yang membengkakkan outbox dan merusak indeks dedup.
+- **🎬 Material Motion Navigation:** Transisi perpindahan layar dengan standar *Material 3 Shared Axis (X)* dan dukungan *Predictive Back Gesture* (Navigation 3).
+- **⚡ Reliable Outbox + Direct Flush (Anti Loss):**
+  - Setiap notifikasi disimpan ke **Room DB** terlebih dahulu sebelum menyentuh jaringan.
+  - Listener memegang `PARTIAL_WAKE_LOCK` singkat dan langsung mencoba mengirim HTTP POST (*direct flush*) tanpa menunggu jadwal WorkManager.
+  - Dilindungi `Mutex` anti-dobel kirim, *drain loop* (menangkap notif yang masuk saat POST sebelumnya sedang berjalan), timeout OkHttp terukur (`connect 8s`, `read/write 10s`, `call 15s`), dan fallback `FlushWorker` dengan `Result.retry()` backoff eksponensial 15 detik (hingga 5 percobaan).
+- **🛡️ Mode Siaga Pembayaran (Opsional, untuk HP Kasir):**
+  - **`KeepAliveService`** (*Foreground Service* tipe `specialUse`, aman tanpa batas 6 jam `dataSync` di Android 15+) menahan `PARTIAL_WAKE_LOCK` + `WifiLock` (`WIFI_MODE_FULL_LOW_LATENCY`) + watchdog 5 menit untuk cek rebind listener & menguras outbox.
+  - **`BootReceiver`** otomatis memulihkan jadwal periodik, rebind listener, dan Mode Siaga setelah HP restart (`BOOT_COMPLETED`) atau aplikasi diperbarui (`MY_PACKAGE_REPLACED`).
+  - **Anti-Doze (Shizuku):** toggle langsung di tab **Status** untuk menjalankan `cmd deviceidle disable`/`enable` tanpa root dan tanpa Mac, plus otomatis diterapkan ulang setiap Shizuku aktif kembali.
+  - **Layar Siaga Gelap:** fallback 100% mandiri dari APK (layar hitam pekat `#000000`, kecerahan 1%, `FLAG_KEEP_SCREEN_ON`, anti burn-in, ketuk 2x untuk keluar) tanpa charger maupun ADB.
+- **🔄 Pull-To-Refresh:**
+  - **Tab Aplikasi:** mengusap ke bawah mengambil katalog gateway terbaru dari `GET /gateways`.
+  - **Tab Log:** mengusap ke bawah memicu *Flush & Sync Penuh* untuk mengirim antrean pending dan menyegarkan status verifikasi dari server.
+- **📜 Infinite Scroll dengan Paginasi:** riwayat notifikasi di tab Log dimuat bertahap (*batch 20 item*).
+- **📦 Katalog Config-Driven & Batas Bawah:** `GET /gateways` hanya bisa **menambah atau menimpa** entri bawaan APK (`assets/gateways.json`), tidak pernah menghapus gateway lokal atau notifikasi pending.
+- **🛠️ Tombol "Update Parser & Simpan ke Room":** mengunduh aturan regex parser dari server ke Room DB untuk penggunaan offline.
+- **🩺 Self-Diagnostic Tool ("Tes Sekarang"):** `ListenerProbe` membuktikan listener benar-benar ter-bind oleh sistem Android (bukan sekadar izin aktif), hanya membatalkan notifikasi probe (`ID 4711`) agar notifikasi layanan lain tetap aman.
+- **🧹 Deduplikasi Teks Notifikasi:** `joinBodyText()` menggabungkan `EXTRA_TEXT` dan `EXTRA_BIG_TEXT` tanpa mengulang isi yang sama, termasuk saat `EXTRA_TEXT` terpotong elipsis (`…`).
 
 ---
 
@@ -35,15 +63,94 @@ Pilih aplikasi pembayaran yang ingin dibaca, atur **URL Endpoint**, selesai. Set
 
 1. **Pasang & Buka APK** di HP Android.
 2. Isi **URL Endpoint** (contoh: `http://192.168.1.10:8080/notification`) dan *Secret Key* HMAC (opsional).
-3. Berikan izin **Akses Notifikasi** saat diminta.
-4. Di tab **Aplikasi**, aktifkan switch untuk aplikasi pembayaran yang ingin dibaca (contoh: **DANA Bisnis**).
-5. Di tab **Status**, tekan **"Tes sekarang"** untuk memverifikasi layanan aktif.
+3. Berikan izin **Akses Notifikasi** dan kecualikan aplikasi dari **Optimasi Baterai**.
+4. Di tab **Aplikasi**, aktifkan switch untuk aplikasi pembayaran yang ingin dibaca (contoh: **DANA Bisnis**, **Mitra Bukalapak**).
+5. Di tab **Status**, tekan **"Tes sekarang"** untuk memverifikasi listener ter-bind dan status berubah menjadi **"Hidup"**.
+6. *(Khusus HP siaga pembayaran 24/7)*: aktifkan **Mode Siaga Pembayaran** di tab **Status** dan ikuti bagian [Mode Siaga Pembayaran](#-mode-siaga-pembayaran-layar-mati-247) di bawah.
+
+---
+
+## 🏗️ Arsitektur & Alur Kerja
+
+```text
+Notifikasi Merchant (DANA / Mitra Bukalapak / dll.)
+        │
+        ▼
+SaquoneNotificationListener (onNotificationPosted)
+        ├── Abaikan & batalkan hanya probe milik sendiri (ListenerProbe ID 4711)
+        ├── Ambil PARTIAL_WAKE_LOCK singkat (timeout safety 20s)
+        ├── Cocokkan package dengan katalog Room DB & daftar watched (DataStore)
+        ├── Gabungkan EXTRA_TEXT + EXTRA_BIG_TEXT (joinBodyText, tanpa duplikat)
+        ├── Parse nominal lokal untuk tampilan log (parseAmount)
+        ├── Simpan ke Room DB (unique index: pkg + text + postedAt)
+        └── Direct flush (Outbox.flush, Mutex + drain loop + OkHttp timeout)
+                ├── Sukses 2xx → markSent (simpan verified & chargeId dari server)
+                └── Gagal jaringan → markFailed → fallback FlushWorker
+                                                  (setExpedited + ForegroundInfo dataSync
+                                                   + Result.retry backoff eksponensial 15s)
+
+Penjaga HP Siaga (opsional):
+  KeepAliveService (specialUse) ──► WifiLock LOW_LATENCY + WakeLock + watchdog 5 menit
+  BootReceiver                  ──► pulihkan schedulePeriodic + rebind + KeepAliveService
+  DozeController (Shizuku)      ──► `cmd deviceidle disable/enable` langsung dari APK
+  DarkStandbyScreen             ──► FLAG_KEEP_SCREEN_ON + layar hitam 1% (fallback mandiri)
+```
+
+> `WorkScheduler.schedulePeriodic()` (interval minimum 15 menit) juga didaftarkan sejak `ListenerApp.onCreate()`, bukan hanya dari ViewModel, agar tetap aktif saat proses dibangunkan OS di latar belakang.
+
+---
+
+## 🔋 Mode Siaga Pembayaran (Layar Mati 24/7)
+
+Di banyak HP Android modern (terutama **Realme/ColorOS**), masalah notifikasi telat saat layar mati sering bukan berasal dari listener Saquone — melainkan dari **Deep Doze** yang menahan push FCM `priority=NORMAL` (lihat [Jebakan #7](#7-notifikasi-mitra-bukalapak-tertahan-saat-layar-mati-deep-doze--fcm-prioritynormal)).
+
+### Perbandingan 4 Metode Anti-Deep-Doze
+
+| Metode | Layar | Butuh Charger? | Butuh Mac/ADB? | Tahan Restart? | Catatan |
+|---|---|---|---|---|---|
+| **1. Colok charger terus** | **Mati total** | Ya | Tidak | **Ya (otomatis)** | *Best case* mutlak. Saat `mCharging=true`, Android otomatis mematikan Doze. |
+| **2. Anti-Doze (Shizuku)** *(toggle di tab Status)* | **Mati total** | Tidak | Tidak *(cukup di HP)* | Semi-otomatis *(re-start Shizuku)* | Terbukti di RMX1851: `cmd deviceidle disable` menghentikan `Smartdoze` & push turun <1 detik. |
+| **3. Skrip `./scripts/standby-adb.sh`** | **Mati total** | Tidak | Ya (saat reboot) | Tidak *(ulangi skrip)* | Paling ringan bila HP selalu dekat Mac; menjalankan `dumpsys deviceidle disable`. |
+| **4. Layar Siaga Gelap** *(tombol di tab Status)* | Menyala redup (1%) | Tidak | Tidak | Ya *(asal dibuka)* | Fallback 100% mandiri di APK. Di panel LCD, backlight tetap hidup (baterai lebih boros). |
+
+### Setup Shizuku (Toggle Anti-Doze di Dalam APK)
+
+1. Pasang aplikasi **[Shizuku](https://shizuku.rikka.app/)** (bisa lewat tombol **"Unduh Shizuku"** di kartu *Mode Siaga Pembayaran* tab Status).
+2. Di HP **Realme / Oppo**, buka **Opsi Pengembang** → aktifkan **"Nonaktifkan pemantauan izin"** (*Disable permission monitoring*) agar Shizuku diizinkan menjalankan perintah shell.
+3. Aktifkan Shizuku dengan salah satu cara berikut:
+   - **Tanpa Mac (Android 11+):** buka Shizuku → **Pairing** → masukkan kode dari *Opsi Pengembang → Wireless Debugging → Pair device with pairing code* → tekan **Start**.
+   - **Dari Mac (bila ADB sudah terhubung, tidak perlu disconnect):**
+     ```bash
+     # Shizuku v13.5+ (libshizuku.so)
+     APKDIR=$(adb shell pm path moe.shizuku.privileged.api | sed 's/^package://;s|/base\.apk||;s/\r//')
+     STARTER=$(adb shell "find '$APKDIR/lib' -name 'libshizuku.so'" | head -1 | tr -d '\r')
+     adb shell "$STARTER"
+     ```
+     *(Untuk Shizuku versi lama yang masih menyediakan `start.sh`: `adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh`.)*
+4. Buka Saquone → tab **Status** → kartu **Mode Siaga Pembayaran** → tap **"Beri izin Shizuku"** → pilih **Izinkan selalu**.
+5. Aktifkan switch **Anti-Doze (Shizuku)**.
+   - Saat **ON**: `cmd deviceidle enabled deep` & `light` berubah menjadi `0` (`mDeepEnabled=false`, `mLightEnabled=false`).
+   - Saat **OFF**: kembali menjadi `1` (Doze normal sistem).
+   - Bila HP restart, cukup nyalakan ulang Shizuku di HP — Saquone akan otomatis menjalankan `cmd deviceidle disable` kembali saat binder Shizuku terhubung (`ListenerApp`).
+
+### Checklist Pengaturan Realme / ColorOS
+
+Lakukan untuk **Saquone** *sekaligus* **aplikasi merchant** (seperti Mitra Bukalapak / DANA Bisnis):
+
+1. **Pengaturan → Baterai → Pengaturan lanjutan:**
+   - Matikan **Pengoptimalan siaga tidur** (*Sleep standby optimization*).
+   - Matikan **Pembekuan cepat aplikasi** (*App Quick Freeze*) untuk Saquone dan aplikasi merchant.
+2. **Info Aplikasi → Penggunaan baterai:**
+   - Aktifkan **Izinkan aktivitas latar belakang** (*Allow background activity*).
+   - Aktifkan **Izinkan mulai otomatis** (*Allow auto-launch*).
+   - Kecualikan dari **Optimasi baterai** (Doze whitelist).
+3. **Recent Apps:** kunci (*Lock*) kartu Saquone agar tidak dibersihkan pengelola RAM.
 
 ---
 
 ## ⚙️ Aplikasi Gateway & Katalog
 
-Aplikasi ini bersifat **Config-Driven**: daftar aplikasi pembayaran yang didukung **tidak di-hardcode di APK**, melainkan datang dari server (`GET /gateways`) dan di-cache ke **Room DB**.
+Aplikasi ini bersifat **Config-Driven**: daftar aplikasi pembayaran yang didukung tidak hanya di-hardcode di APK, melainkan datang dari server (`GET /gateways`) dan di-cache ke **Room DB**.
 
 Menambah dukungan bank/e-wallet baru cukup dilakukan di sisi server tanpa perlu rilis ulang APK:
 
@@ -55,9 +162,9 @@ Lalu tekan tombol **"Update Parser & Simpan ke Room"** atau usap layar ke bawah 
 
 ### Gateway yang sudah terverifikasi
 
-| Gateway | Package | Status | Pola nominal |
+| Gateway | Package | Status | Pola nominal (catatan) |
 |---|---|---|---|
-| Mitra Bukalapak | `com.bukalapak.mitra` | ✅ terverifikasi di perangkat | `(?i)sebesar\s+Rp\s?([0-9.,]+)` |
+| Mitra Bukalapak | `com.bukalapak.mitra` | ✅ terverifikasi di perangkat | Berjangkar pada kata transaksi (`sebesar`, dll.) — lihat `app/src/main/assets/gateways.json` |
 | DANA Bisnis | `id.dana` | ✅ terverifikasi | `(?i)Rp\s?([0-9.,]+)\s*diterima` |
 
 Sisanya masih `verified: false` — polanya ditulis dari dokumentasi/dugaan, belum diuji terhadap notifikasi nyata.
@@ -95,13 +202,13 @@ Isi endpoint di aplikasi dengan `http://<IP-LAN-Mac>:8099/notification`, lalu te
 
 ### 3. Baru tulis ke katalog
 
-Masukkan entri ke `gateways.json` di sisi server (atau `app/src/main/assets/gateways.json` untuk bawaan APK), lalu tandai `"verified": true` hanya setelah satu notifikasi nyata berhasil diparse dengan nominal yang benar.
+Masukkan entri ke `gateways.json` di sisi server (atau `app/src/main/assets/gateways.json` untuk bawaan APK), tambahkan teks nyatanya ke `app/src/test/resources/notifikasi-nyata.json`, lalu tandai `"verified": true` hanya setelah satu notifikasi nyata berhasil diparse dengan nominal yang benar.
 
 ---
 
 ## 🐛 Jebakan yang Sudah Diketahui
 
-Bug-bug berikut ditemukan lewat pengujian pada perangkat nyata (realme RMX1851, Android 11) dan **tidak terlihat dari membaca kode saja**.
+Bug-bug berikut ditemukan lewat pengujian pada perangkat nyata (**realme RMX1851, Android 11 / ColorOS**) dan **tidak terlihat dari membaca kode saja**.
 
 ### 1. Notifikasi promo bisa menyamar jadi pembayaran
 
@@ -111,7 +218,7 @@ Mitra Bukalapak mengirim promo di channel `mitra_bukalapak_campaign` dengan teks
 Liga PDAM masih panas! Kejar poin dan rebut kesempatan raih saldo Rp500.000!
 ```
 
-Pola lebar `(?i)Rp\s?([0-9.,]+)` menangkap `Rp500.000` dan melaporkannya sebagai pembayaran masuk. Karena itu pola untuk gateway ini **dijangkarkan pada kata `sebesar`**, yang hanya muncul di notifikasi pembayaran:
+Pola lebar `(?i)Rp\s?([0-9.,]+)` menangkap `Rp500.000` dan melaporkannya sebagai pembayaran masuk. Karena itu pola untuk gateway ini **dijangkarkan pada kata transaksi** (misalnya `sebesar`), yang hanya muncul di notifikasi pembayaran:
 
 ```
 Pembayaran transaksi INV-GR-00061CRKZ sebesar Rp1 berhasil diproses. Klik buat cek saldo kamu
@@ -151,7 +258,9 @@ foregroundServiceType attribute 0x00000000 in service element of manifest file
 
 Karena itu `AndroidManifest.xml` menambahkan `android:foregroundServiceType="dataSync"` pada `androidx.work.impl.foreground.SystemForegroundService` lewat `tools:node="merge"`.
 
-> **Cara memverifikasi sendiri:** matikan layar, terima satu pembayaran, lalu periksa apakah POST benar-benar keluar dari HP (lihat log penerima di `scripts/test-receiver.py`) — jangan hanya melihat status di aplikasi. Sebelum diperbaiki, satu-satunya cara notifikasi terkirim adalah membuka aplikasi dan mengusap layar ke bawah, karena jalur itu memanggil `outbox.flush()` langsung tanpa WorkManager.
+Selain itu, `SaquoneNotificationListener` kini juga melakukan *direct flush* dengan `PARTIAL_WAKE_LOCK` singkat dan `FlushWorker` mengembalikan `Result.retry()` saat gagal jaringan.
+
+> **Cara memverifikasi sendiri:** matikan layar, terima satu pembayaran, lalu periksa apakah POST benar-benar keluar dari HP (lihat log penerima di `scripts/test-receiver.py`) — jangan hanya melihat status di aplikasi.
 
 ### 5. Tab Aplikasi crash kalau katalog memuat package duplikat
 
@@ -187,20 +296,32 @@ Sekarang `mergeCatalog()` menggabungkan `assets/gateways.json` dengan jawaban se
 
 Gejalanya sangat menipu: Wi-Fi tetap menyala, `SaquoneNotificationListener` ter-bind, dan `KeepAliveService` aktif, tetapi notifikasi pembayaran baru muncul (dan langsung terverifikasi dalam <1 detik) **begitu layar HP dinyalakan**.
 
-Penyebabnya dibuktikan dari `dumpsys activity service com.google.android.gms/.gcm.GcmService` di realme RMX1851 (Android 11):
+Penyebabnya dibuktikan langsung dari `dumpsys activity service com.google.android.gms/.gcm.GcmService` dan `dumpsys power` di realme RMX1851 (Android 11):
 
-1. **Mitra Bukalapak mengirim push pembayaran sebagai `priority=NORMAL`** (bukan `HIGH`).
-2. **Realme/ColorOS masuk Deep Doze (`deep-idle`) hanya ~3 menit setelah layar mati** (jauh lebih cepat dari AOSP ~60 menit), lalu Google Play Services mengirim **`enter doze bit`** ke `mtalk.google.com`.
-3. Begitu *doze bit* aktif, **server FCM Google sendiri yang menahan semua push `priority=NORMAL`** sampai HP keluar dari Deep Doze — tidak ada `WakeLock`, `WifiLock`, atau *Foreground Service* aplikasi biasa yang bisa mencegah `DeviceIdleController` masuk `deep-idle` saat layar mati dan tidak dicas.
+1. **Mitra Bukalapak mengirim push pembayaran sebagai `priority=NORMAL`** (bukan `HIGH`):
+   ```text
+   Successful broadcast to com.bukalapak.mitra (... priority=NORMAL)
+   ```
+2. **Realme/ColorOS memaksa masuk Deep Doze (`deep-idle`) hanya ~3–5 menit setelah layar mati** lewat proses sistem **`Smartdoze:check` + `DeviceIdleHelper`** (UID `1000`), lalu Google Play Services mengirim **`enter doze bit`** ke `mtalk.google.com`.
+3. Begitu *doze bit* aktif, **server FCM Google sendiri yang menahan semua push `priority=NORMAL`** sampai HP keluar dari Deep Doze. Tidak ada `WakeLock`, `WifiLock`, atau *Foreground Service* aplikasi biasa yang bisa mencegah `DeviceIdleController` masuk `deep-idle` saat layar mati dan tidak dicas.
 
-Tiga jalan keluar yang benar-benar menembus masalah ini untuk HP siaga pembayaran:
+**Bukti nyata di RMX1851 saat `dumpsys deviceidle disable` dijalankan (layar tetap mati total):**
 
-- **Colok charger terus (paling ideal & tahan restart):** saat `mCharging=true`, Android menonaktifkan Doze secara otomatis dengan layar tetap mati total.
-- **Toggle "Anti-Doze (Shizuku)" di tab Status (layar mati total, tanpa Mac):** menjalankan `cmd deviceidle disable`/`enable` langsung dari APK lewat [Shizuku](https://shizuku.rikka.app/) (bisa dinyalakan di HP lewat *Wireless Debugging* di Android 11+). Bila toggle ON, Deep Doze otomatis dimatikan lagi setiap Shizuku kembali aktif setelah restart.
-- **Matikan Doze lewat ADB (`./scripts/standby-adb.sh`):** menjalankan `adb shell dumpsys deviceidle disable` (non-root) sehingga layar tetap mati total sementara push `priority=NORMAL` turun dalam ~130 ms (perlu dijalankan ulang bila HP di-restart).
-- **Layar Siaga Gelap (mandiri di dalam aplikasi):** tombol **"Buka Layar Siaga Gelap"** di kartu **Mode Siaga Pembayaran** tab Status menjaga layar hitam pekat `#000000` pada kecerahan 1% (`FLAG_KEEP_SCREEN_ON`) agar Android tidak pernah masuk Deep Doze tanpa butuh charger maupun ADB.
+```text
+07:12:47.836  GcmService: Client Exiting doze
+07:12:47.967  GcmService: Received com.bukalapak.mitra   (131 ms kemudian!)
+07:12:49.047  GcmService: Successful broadcast to com.bukalapak.mitra (priority=NORMAL)
+→ listener.db #239 (Rp1.936, chargeId=30, verified=1)
+```
 
-> **Yang sudah diuji dan TIDAK mempan di Realme RMX1851 (Android 11):** memperpanjang `Settings.Global.device_idle_constants` menjadi 7 hari (lewat `WRITE_SECURE_SETTINGS`) tetap diterobos oleh fitur bawaan ColorOS **`Smartdoze:check` + `DeviceIdleHelper`** (UID 1000) dalam ~5 menit setelah layar mati, lalu `GcmService` kembali masuk doze (`mState=IDLE mLightState=OVERRIDE`). Karena itu opsi tersebut dihapus dari aplikasi agar tidak menyesatkan.
+> **Yang sudah diuji dan TIDAK mempan di Realme RMX1851 (Android 11):**
+> - Memperpanjang `Settings.Global.device_idle_constants` menjadi **7 hari** (`+7d0h0m0s0ms` lewat `WRITE_SECURE_SETTINGS`) tetap diterobos oleh **`Smartdoze:check` + `DeviceIdleHelper`** dalam ~5 menit (`mState=IDLE mLightState=OVERRIDE`, `Client Entering doze`). Karena itu opsi tersebut dihapus dari aplikasi agar tidak menyesatkan.
+> - `WakeLock.acquire(timeout)` yang diperpanjang ulang pada objek yang sama tidak membatalkan timer `mReleaser` sebelumnya di AOSP, sehingga lock sempat lepas sendiri 2 detik setelah re-acquire. `KeepAliveService` sekarang memakai `acquire()` tanpa timeout bertumpuk dan melepasnya pasti di `onDestroy()`.
+> - Prioritas FCM (`priority=NORMAL`) ditentukan server backend Mitra Bukalapak, sehingga tidak bisa diubah dari HP maupun ADB.
+
+**Solusi yang terbukti mempan** dijelaskan lengkap di bagian [Mode Siaga Pembayaran](#-mode-siaga-pembayaran-layar-mati-247) (colok charger, toggle **Anti-Doze (Shizuku)**, `./scripts/standby-adb.sh`, atau **Layar Siaga Gelap**).
+
+*(Catatan: uji 6 menit layar mati tanpa charger dengan toggle **Anti-Doze (Shizuku)** ON di RMX1851 tetap bertahan di `deep: 0`, `light: 0`, `mState=ACTIVE`, `mtalk.google.com:5228` connected.)*
 
 ---
 
@@ -249,21 +370,64 @@ curl http://localhost:8080/charges/3
 
 ---
 
-## 🛠️ Kompilasi & Build
+## 🗂️ Struktur Proyek
+
+```text
+app/src/main/
+├── assets/gateways.json                  # Katalog bawaan (batas bawah dukungan)
+├── AndroidManifest.xml                   # Izin, NLS, KeepAliveService, BootReceiver, ShizukuProvider
+└── java/com/saquone/notificationlistener/
+    ├── ListenerApp.kt                    # Container DI, schedulePeriodic, auto-apply Shizuku
+    ├── MainActivity.kt & Navigation*.kt  # Navigation 3 + transisi M3 Shared Axis
+    ├── data/
+    │   ├── Catalog.kt                    # Sinkron GET /gateways + mergeCatalog non-destruktif
+    │   ├── Db.kt                         # Room DB v3 (Event + GatewayEntity + migrasi)
+    │   ├── Outbox.kt                     # Queue Room + Mutex + drain loop + OkHttp HMAC
+    │   ├── Parse.kt                      # Regex parser nominal (format Rupiah & sen)
+    │   └── Settings.kt                   # DataStore (endpoint, watched, keepAlive, shizukuAntiDoze)
+    ├── service/
+    │   ├── SaquoneNotificationListener.kt # NLS + WakeLock + direct flush + joinBodyText
+    │   ├── KeepAliveService.kt           # FGS specialUse (WakeLock + WifiLock + watchdog 5m)
+    │   └── BootReceiver.kt               # Auto-restore saat BOOT_COMPLETED & MY_PACKAGE_REPLACED
+    ├── work/
+    │   └── FlushWorker.kt                # WorkManager expedited + ForegroundInfo + retry backoff
+    ├── util/
+    │   ├── DeviceHealthChecks.kt         # Cek izin listener/baterai & intent OEM aman
+    │   ├── DozeController.kt             # Kontrol `cmd deviceidle` via Shizuku 13.1.5
+    │   ├── ListenerProbe.kt              # Self-test binding listener (ID 4711)
+    │   └── OemGuidance.kt                # Panduan per-vendor + komponen Autostart
+    └── ui/
+        ├── StatusScreen.kt               # Kesehatan, Mode Siaga, Layar Siaga Gelap, Shizuku, Parser
+        ├── DarkStandbyScreen.kt          # Layar hitam redup 1% (FLAG_KEEP_SCREEN_ON)
+        ├── AppsScreen.kt                 # Toggle aplikasi gateway + pull-to-refresh katalog
+        ├── LogsScreen.kt                 # Riwayat berpaginasi + ikon aplikasi + status verifikasi
+        ├── SetupScreen.kt                # Konfigurasi URL endpoint & HMAC secret + tes koneksi
+        ├── OemGuideScreen.kt             # WebView panduan dontkillmyapp.com
+        └── ListenerViewModel.kt          # State UI & aksi (termasuk listener Shizuku)
+
+scripts/
+├── recon-mitra.sh                        # Inspeksi notifikasi & channel lewat ADB
+├── standby-adb.sh                        # Matikan/pulihkan Doze & cek status siaga lewat ADB
+└── test-receiver.py                      # Webhook receiver lokal + GET /gateways untuk uji cepat
+```
+
+---
+
+## 🛠️ Kompilasi, Build & Pengujian
 
 ```bash
 # Build APK Debug
 ./gradlew assembleDebug
 
-# Build APK Release (membutuhkan secrets/keystore.properties jika signed)
-./gradlew assembleProdRelease
+# Build APK Release
+./gradlew assembleRelease
 
-# Jalankan Unit Tests
-./gradlew test
+# Jalankan seluruh Unit Tests (35 test / 7 suite)
+./gradlew testDebugUnitTest
 ```
 
 * **Persyaratan Build:** JDK 17, Android SDK (`minSdk 24`, `targetSdk 36`).
-* **Teknologi:** Kotlin, Jetpack Compose Material 3, Navigation 3 (`androidx.navigation3`), Room DB, WorkManager, OkHttp3, Kotlin Serialization.
+* **Teknologi:** Kotlin 2.3, Jetpack Compose Material 3, Navigation 3 (`androidx.navigation3`), Room DB, DataStore, WorkManager, OkHttp3, Kotlin Serialization, Shizuku API 13.1.5 (`dev.rikka.shizuku`).
 
 ### Pasang toolchain dari nol (macOS)
 
@@ -290,54 +454,50 @@ yes | "$SDKM" --licenses
 echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties
 ```
 
-### Skrip bantu
+### Skrip bantu & perintah ADB
 
 | Skrip | Kegunaan |
 |---|---|
 | `scripts/recon-mitra.sh` | Membaca notifikasi langsung dari HP via ADB untuk menemukan package, teks, dan channel. Jalankan `--watch` lalu bayar QRIS. |
-| `scripts/standby-adb.sh` | Mematikan Deep/Light Doze via ADB (`dumpsys deviceidle disable`) & memeriksa status listener, Mode Siaga, dan outbox pada HP kasir siaga. |
+| `scripts/standby-adb.sh` | Mematikan Deep/Light Doze via ADB (`dumpsys deviceidle disable`), memastikan izin listener, serta mengecek status Doze, `KeepAliveService`, WakeLock/WifiLock, dan 5 event terakhir outbox. |
 | `scripts/test-receiver.py` | Penerima webhook lokal + `GET /gateways`. Memverifikasi HMAC dan mem-parse nominal, tanpa perlu `qris-server`. |
 
 ```bash
-# Uji unit (parser nominal + deduplikasi teks + fixture notifikasi nyata)
-./gradlew testDebugUnitTest
-
-# Build, pasang, lalu beri izin listener tanpa menyentuh layar HP
-./gradlew assembleDebug
+# Pasang APK debug & aktifkan izin listener tanpa menyentuh layar HP
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell cmd notification allow_listener \
   com.saquone.notificationlistener/com.saquone.notificationlistener.service.SaquoneNotificationListener
+
+# Mode siaga anti-Doze lewat ADB (ulangi bila HP restart)
+./scripts/standby-adb.sh                  # matikan Doze + beri izin listener + cek status
+./scripts/standby-adb.sh --status         # hanya cek status tanpa mengubah apa pun
+./scripts/standby-adb.sh --restore-doze   # kembalikan Doze normal
 ```
 
-### Uji terhadap teks notifikasi nyata
+> `settings put secure enabled_notification_listeners` **gagal** di Android 11+ dengan `SecurityException: WRITE_SECURE_SETTINGS` (terutama di Realme/ColorOS saat `persist.sys.permission.enable=true`). Pakai `cmd notification allow_listener` seperti di atas.
 
-`NotifikasiNyataTest` membaca **pola dari `app/src/main/assets/gateways.json`** (katalog yang benar-benar
-dibundel ke APK) dan mencocokkannya dengan fixture `app/src/test/resources/notifikasi-nyata.json`.
-Fixture yang sama dipakai uji Worker Cloudflare, jadi parser APK dan server tidak bisa berbeda
-pendapat soal teks yang sama.
+### Daftar Unit Test (7 suite / 35 test)
 
-Tiap kasus menyimpan catatan asal-usulnya, misalnya pembayaran sungguhan yang melunasi tagihan #4:
+| Suite | Cakupan |
+|---|---|
+| `ParseAmountTest` | Normalisasi format nominal Rupiah & sen (8 test) |
+| `NotifikasiNyataTest` | Mencocokkan pola asli `assets/gateways.json` terhadap fixture `notifikasi-nyata.json` (3 test) |
+| `MergeCatalogTest` | Memastikan sinkron server tidak pernah menghapus gateway lokal (4 test) |
+| `OutboxFlushTest` | Drain loop saat POST in-flight, `hasFailures` untuk retry, serialisasi `Mutex`, endpoint kosong (4 test) |
+| `JoinBodyTextTest` | Deduplikasi `EXTRA_TEXT` dan `EXTRA_BIG_TEXT` termasuk pemotongan elipsis (6 test) |
+| `BuildGatewayAppsTest` | Deduplikasi package ganda & prioritas gateway `verified` (7 test) |
+| `DozeControllerTest` | Parsing output `cmd deviceidle enabled` untuk kontrol Shizuku (3 test) |
 
-```
-Pelanggan berhasil bayar pakai kode QR!
-Pembayaran transaksi INV-GR-00061N1U0 sebesar Rp1.688 berhasil diproses. Klik buat cek saldo kamu
-```
+`NotifikasiNyataTest` membaca pola dari `app/src/main/assets/gateways.json` (katalog yang benar-benar dibundel ke APK) dan mencocokkannya dengan fixture `app/src/test/resources/notifikasi-nyata.json`. Fixture yang sama dipakai uji Worker Cloudflare, jadi parser APK dan server tidak bisa berbeda pendapat soal teks yang sama.
 
-Untuk memastikan test tidak lulus kosong, coba rusak polanya: mengganti pola Mitra dengan versi lama
-(`sebesar\s+Rp\s?…`) membuat `mitra-idr` gagal dengan `expected:<10000> but was:<null>`.
-
-> Saat menerima notifikasi yang tidak terbaca, **jangan menebak pola**. Uji teks aslinya dulu lewat
-> `POST /parse` dengan `package_name` (tidak menulis apa pun ke database), lalu tambahkan polanya ke
-> katalog bersama teks itu sebagai kasus uji baru.
-
-> `settings put secure enabled_notification_listeners` **gagal** di Android 11+ dengan `SecurityException: WRITE_SECURE_SETTINGS`. Pakai `cmd notification allow_listener` seperti di atas.
+> Saat menerima notifikasi yang tidak terbaca, **jangan menebak pola**. Uji teks aslinya dulu lewat `POST /parse` dengan `package_name` (tidak menulis apa pun ke database), lalu tambahkan polanya ke katalog bersama teks itu sebagai kasus uji baru.
 
 ### Melihat isi outbox di HP
 
 ```bash
 adb shell "run-as com.saquone.notificationlistener cat databases/listener.db"     > /tmp/evdb
 adb shell "run-as com.saquone.notificationlistener cat databases/listener.db-wal" > /tmp/evdb-wal
-sqlite3 /tmp/evdb "select id,pkg,status,amount,length(text),substr(text,1,45) from event order by id;"
+sqlite3 /tmp/evdb "select id,pkg,status,amount,verified,chargeId,length(text),substr(text,1,45) from event order by id;"
 ```
 
 Kolom `length(text)` adalah cara tercepat membuktikan deduplikasi bekerja: kalau teks tergabung dua kali, panjangnya persis dua kali lipat.
@@ -346,15 +506,20 @@ Kolom `length(text)` adalah cara tercepat membuktikan deduplikasi bekerja: kalau
 
 ## 🔑 Hak Akses / Izin (Permissions)
 
-| Izin Android | Kegunaan & Alasan |
+| Izin / Komponen Android | Kegunaan & Alasan |
 |---|---|
 | `BIND_NOTIFICATION_LISTENER_SERVICE` | Membaca notifikasi dari aplikasi merchant |
 | `INTERNET` | Mengirim data notifikasi ke endpoint server kamu |
-| `FOREGROUND_SERVICE` & `DATA_SYNC` | Memastikan pengiriman outbox bertahan saat layar mati |
-| `POST_NOTIFICATIONS` | Mengirim notifikasi tes mandiri (`ListenerProbe`) |
+| `WAKE_LOCK` | Menahan CPU sementara saat ingest/direct flush & pada `KeepAliveService` |
+| `FOREGROUND_SERVICE` & `FOREGROUND_SERVICE_DATA_SYNC` | Memastikan pengiriman outbox `FlushWorker` bertahan saat layar mati di Android 11 ke bawah |
+| `FOREGROUND_SERVICE_SPECIAL_USE` | Menjalankan `KeepAliveService` (Mode Siaga opsional) terus-menerus tanpa batas 6 jam `dataSync` di Android 15+ |
+| `RECEIVE_BOOT_COMPLETED` | Memulihkan jadwal periodik, rebind listener, dan Mode Siaga setelah HP restart |
+| `POST_NOTIFICATIONS` | Mengirim notifikasi tes mandiri (`ListenerProbe`) & notifikasi status layanan |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Mencegah sistem mematikan listener di latar belakang |
+| `ShizukuProvider` *(opsional)* | Menghubungkan APK ke Shizuku bila user memasangnya untuk toggle **Anti-Doze (Shizuku)** |
 
 * `QUERY_ALL_PACKAGES` **tidak digunakan**. Sebagai gantinya digunakan query intent `LAUNCHER` yang aman dan sesuai kebijakan Google Play Store / Android 11+.
+* `WRITE_SECURE_SETTINGS` **tidak digunakan**.
 
 ---
 
