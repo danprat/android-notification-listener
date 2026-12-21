@@ -96,6 +96,39 @@ object DozeController {
     }
   }
 
+  /**
+   * Paksa Google Play Services mengirim heartbeat MCS (`mtalk.google.com:5228`) lewat Shizuku.
+   *
+   * Dipakai oleh `KeepAliveService` supaya koneksi TCP `:5228` tidak mati diam-diam akibat NAT
+   * idle timeout router/ISP (penyebab delay 2–10 menit `Close err:6` meski Doze sudah mati).
+   */
+  fun sendFcmHeartbeat(context: Context): Boolean {
+    if (status(context) != ShizukuStatus.READY) return false
+    val gtalk =
+      runShell(
+        "am",
+        "broadcast",
+        "-a",
+        ACTION_GTALK_HEARTBEAT,
+        "-p",
+        GMS_PACKAGE,
+      ).getOrNull()
+    val mcs =
+      runShell(
+        "am",
+        "broadcast",
+        "-a",
+        ACTION_MCS_HEARTBEAT,
+        "-p",
+        GMS_PACKAGE,
+      ).getOrNull()
+    return (gtalk?.exitCode == 0) || (mcs?.exitCode == 0)
+  }
+
+  const val GMS_PACKAGE = "com.google.android.gms"
+  const val ACTION_GTALK_HEARTBEAT = "com.google.android.intent.action.GTALK_HEARTBEAT"
+  const val ACTION_MCS_HEARTBEAT = "com.google.android.intent.action.MCS_HEARTBEAT"
+
   private data class ShellOutput(val exitCode: Int, val stdout: String, val stderr: String)
 
   private val newProcessMethod: Method? by lazy {

@@ -323,6 +323,19 @@ Penyebabnya dibuktikan langsung dari `dumpsys activity service com.google.androi
 
 *(Catatan: uji 6 menit layar mati tanpa charger dengan toggle **Anti-Doze (Shizuku)** ON di RMX1851 tetap bertahan di `deep: 0`, `light: 0`, `mState=ACTIVE`, `mtalk.google.com:5228` connected.)*
 
+### 8. Socket TCP `:5228` putus diam-diam akibat NAT timeout router (`Close err:6`)
+
+Bahkan setelah Deep Doze mati (`deep: 0`, `light: 0`), notifikasi masih bisa tertahan 2–10 menit jika router/ISP Wi-Fi memutus koneksi TCP `mtalk.google.com:5228` yang diam (terjadi pada IPv6 maupun IPv4). Google Play Services hanya mengirim heartbeat bawaan tiap **9–10 menit**, lalu menunggu **60 detik timeout** sebelum `Close err:6` dan reconnect.
+
+**Temuan yang terukur langsung di RMX1851:**
+- `Rp 1.469` (`INV-GR-00063WDHN`): terkirim `14:18:31`, tertahan sampai reconnect `14:21:10` (**2m 39s**).
+- `Rp 1.330` (`INV-GR-00063WF5U`): terkirim `14:24:29`, langsung turun **490 ms** tepat setelah heartbeat `GTALK_HEARTBEAT` + `MCS_HEARTBEAT` memicu reconnect (`14:26:14`).
+- **NAT idle timeout router** ≈ **~60 detik** (`+59s` selalu dapat `Ack` 42 ms, `+62s` sudah `Close err:6`).
+- **Cooldown internal GMS** untuk `GTALK_HEARTBEAT` ≈ **~60 detik** (interval `45s` ditolak di tick pertama sehingga melompat ke `90s`).
+- **Alarm alignment ColorOS:** `setExactAndAllowWhileIdle()` ditahan hingga +4 menit saat layar mati; `setAlarmClock()` tidak di-align (`0 ms` drift).
+
+`KeepAliveService` sekarang mengirim heartbeat `GTALK_HEARTBEAT` + `MCS_HEARTBEAT` setiap **62 detik** menggunakan `AlarmManager.setAlarmClock()` (lewat Shizuku bila aktif, atau fallback broadcast langsung), sehingga jeda terburuk turun dari **~10 menit** menjadi **maksimal ~1–2 menit**. Untuk mencapai **0 `Close err:6`**, gunakan **data seluler** atau naikkan *TCP idle timeout* di router Wi-Fi.
+
 ---
 
 ## 📩 Format HTTP Webhook Payload

@@ -1,6 +1,7 @@
 package com.saquone.notificationlistener.service
 
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
@@ -11,6 +12,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
@@ -19,16 +21,14 @@ import androidx.core.content.ContextCompat
 import com.saquone.notificationlistener.MainActivity
 import com.saquone.notificationlistener.container
 import com.saquone.notificationlistener.util.DeviceHealthChecks
+import com.saquone.notificationlistener.util.DozeController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -50,7 +50,7 @@ class KeepAliveService : Service() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var wakeLock: PowerManager.WakeLock? = null
   private var wifiLock: WifiManager.WifiLock? = null
-  private var watchdogJob: Job? = null
+  private var tickCount = 0
   @Volatile private var destroyed = false
 
   override fun onCreate() {
@@ -58,7 +58,7 @@ class KeepAliveService : Service() {
     startForegroundCompat()
     acquireLocks()
     _running.value = true
-    startWatchdog()
+    scheduleNextTick(INITIAL_HEARTBEAT_DELAY_MS)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -73,9 +73,14 @@ class KeepAliveService : Service() {
     startForegroundCompat()
     acquireLocks()
     _running.value = true
-    if (watchdogJob?.isActive != true) {
-      startWatchdog()
+
+    if (intent?.action == ACTION_WATCHDOG_TICK) {
+      handleWatchdogTick()
+      scheduleNextTick(FCM_HEARTBEAT_INTERVAL_MS)
+      return START_STICKY
     }
+
+    scheduleNextTick(INITIAL_HEARTBEAT_DELAY_MS)
 
     // Jika dihidupkan ulang oleh OS lewat START_STICKY, pastikan preferensi user memang masih ON.
     if (intent == null) {
@@ -93,7 +98,7 @@ class KeepAliveService : Service() {
   override fun onDestroy() {
     destroyed = true
     _running.value = false
-    watchdogJob?.cancel()
+    cancelNextTick()
     scope.cancel()
     releaseLocks()
     super.onDestroy()
@@ -202,15 +207,31 @@ class KeepAliveService : Service() {
   }
 
   /**
-   * Penjaga berkala: memastikan listener di-rebind bila sempat terlepas oleh OEM, sekaligus
-   * menguras antrean outbox tertunda tanpa menunggu siklus 15 menit WorkManager.
+   * Penjaga berkala berbasis `AlarmManager` (`ELAPSED_REALTIME_WAKEUP`), bukan coroutine `delay()`:
+   * saat ColorOS melepas `Saquone:KeepAliveCpu`, `delay()` sempat melar dari 90s ke 167s sehingga
+   * router/ISP sempat memutus socket TCP `:5228`.
+   *
+   * - Tiap 62 detik: kirim heartbeat FCM (`GTALK_HEARTBEAT` + `MCS_HEARTBEAT`) ke Google Play
+   *   Services. Terverifikasi di RMX1851, GMS mengabaikan broadcast kedua jika jedanya <60s
+   *   (membuat interval 45s melompat menjadi 90s dan melewati NAT timeout router), sedangkan 62s
+   *   lolos cooldown GMS sekaligus tetap menjaga koneksi di bawah timeout NAT ~75–90s.
+   * - Tiap ~4 menit (setiap 4 siklus): perbarui lock, pastikan listener tetap ter-bind, dan
+   *   kuras antrean outbox tertunda tanpa menunggu siklus 15 menit WorkManager.
    */
-  private fun startWatchdog() {
-    watchdogJob?.cancel()
-    watchdogJob =
-      scope.launch {
-        while (isActive) {
-          delay(WATCHDOG_INTERVAL_MS)
+  private fun handleWatchdogTick() {
+    val pm = applicationContext.getSystemService(POWER_SERVICE) as? PowerManager
+    val tickLock =
+      runCatching {
+        pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Saquone:HeartbeatTick")?.apply {
+          setReferenceCounted(false)
+          acquire(TICK_WAKELOCK_TIMEOUT_MS)
+        }
+      }.getOrNull()
+    val currentTick = ++tickCount
+    scope.launch {
+      try {
+        sendFcmHeartbeat()
+        if (currentTick % WATCHDOG_FLUSH_EVERY_TICKS == 0) {
           acquireLocks()
           if (
             DeviceHealthChecks.isNotificationListenerEnabled(applicationContext) &&
@@ -220,15 +241,77 @@ class KeepAliveService : Service() {
           }
           runCatching { applicationContext.container.outbox.flush() }
         }
+      } finally {
+        if (tickLock?.isHeld == true) {
+          runCatching { tickLock.release() }
+        }
       }
+    }
+  }
+
+  private fun scheduleNextTick(delayMs: Long) {
+    if (destroyed) return
+    val am = getSystemService(ALARM_SERVICE) as? AlarmManager ?: return
+    val triggerAtEpoch = System.currentTimeMillis() + delayMs
+    val pi = watchdogPendingIntent()
+    val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+    runCatching {
+      if (canExact) {
+        // Memakai setAlarmClock() alih-alih setExactAndAllowWhileIdle():
+        // terverifikasi di Realme RMX1851 / Android 11, ColorOS menyelaraskan (align) alarm
+        // setExactAndAllowWhileIdle hingga +4 menit saat layar mati, sedangkan AlarmClock
+        // dijalankan tepat waktu agar heartbeat FCM tetap di bawah NAT timeout router (~60s).
+        val showIntent =
+          PendingIntent.getActivity(
+            this,
+            WATCHDOG_REQUEST_CODE + 1,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+          )
+        am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtEpoch, showIntent), pi)
+      } else {
+        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pi)
+      }
+    }.onFailure { e -> Log.w(TAG, "gagal menjadwalkan heartbeat FCM", e) }
+  }
+
+  private fun cancelNextTick() {
+    val am = getSystemService(ALARM_SERVICE) as? AlarmManager ?: return
+    runCatching { am.cancel(watchdogPendingIntent()) }
+  }
+
+  private fun watchdogPendingIntent(): PendingIntent =
+    PendingIntent.getService(
+      this,
+      WATCHDOG_REQUEST_CODE,
+      Intent(this, KeepAliveService::class.java).setAction(ACTION_WATCHDOG_TICK),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+  private fun sendFcmHeartbeat() {
+    if (DozeController.sendFcmHeartbeat(applicationContext)) return
+    // Fallback bila Shizuku tidak tersedia: coba kirim broadcast langsung (PNF-style).
+    runCatching {
+      applicationContext.sendBroadcast(
+        Intent(DozeController.ACTION_GTALK_HEARTBEAT).setPackage(DozeController.GMS_PACKAGE)
+      )
+      applicationContext.sendBroadcast(
+        Intent(DozeController.ACTION_MCS_HEARTBEAT).setPackage(DozeController.GMS_PACKAGE)
+      )
+    }
   }
 
   companion object {
     private const val TAG = "KeepAliveService"
     private const val CHANNEL_ID = "keep_alive_standby"
     private const val NOTIFICATION_ID = 2
+    private const val WATCHDOG_REQUEST_CODE = 200
     private const val ACTION_STOP = "com.saquone.notificationlistener.action.STOP_KEEP_ALIVE"
-    private const val WATCHDOG_INTERVAL_MS = 5L * 60 * 1000
+    private const val ACTION_WATCHDOG_TICK = "com.saquone.notificationlistener.action.WATCHDOG_TICK"
+    private const val INITIAL_HEARTBEAT_DELAY_MS = 5_000L
+    private const val FCM_HEARTBEAT_INTERVAL_MS = 62_000L
+    private const val TICK_WAKELOCK_TIMEOUT_MS = 10_000L
+    private const val WATCHDOG_FLUSH_EVERY_TICKS = 4
 
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running.asStateFlow()
