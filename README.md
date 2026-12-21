@@ -336,15 +336,21 @@ Content-Type: application/json
 X-Signature: c3ab8ff13720e8ad9047dd39466b3c8974e592c2fa383d4a3960714caef0c4f2
 
 {
-  "package_name": "id.dana",
-  "title": "Pembayaran Masuk",
-  "text": "Rp1.426 diterima DANA Bisnis.",
-  "posted_at": 1787117948509
+  "package_name": "com.bukalapak.mitra",
+  "title": "Pelanggan berhasil bayar pakai kode QR!",
+  "text": "Pembayaran transaksi INV-GR-00063VTZ9 sebesar Rp1.896 berhasil diproses.",
+  "posted_at": 1787117948509,
+  "tx_id": "INV-GR-00063VTZ9"
 }
 ```
 
 * **Header `X-Signature`:** Hasil HMAC-SHA256 hex digest dari raw JSON body menggunakan *Secret Key* yang kamu atur.
 * **`posted_at`:** Epoch timestamp milidetik (`StatusBarNotification.postTime`) saat notifikasi muncul di HP.
+* **`tx_id`:** ID transaksi milik aplikasi merchant, diambil dari teks notifikasi (`INV-GR-...` untuk
+  Mitra Bukalapak). Bernilai `null` untuk notifikasi yang tidak membawa ID. Server sebaiknya memakai
+  field ini sebagai kunci idempoten: pengiriman ulang notifikasi yang sama tidak boleh menjadi dua
+  transaksi. Dedup lokal di APK memakai unique index `(pkg, txId)`, jadi notifikasi yang ter-sweep
+  ulang saat listener rebind tidak menghasilkan baris baru.
 * **Respon Server:** Balas dengan HTTP Status Code `2xx` (misal `200 OK`) untuk mengonfirmasi sukses. Jika server membalas selain `2xx` atau koneksi terputus, notifikasi akan tersimpan di antrean Room dan dicoba ulang secara otomatis.
 
 ---

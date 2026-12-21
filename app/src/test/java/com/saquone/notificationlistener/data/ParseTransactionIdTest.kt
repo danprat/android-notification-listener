@@ -22,6 +22,14 @@ class ParseTransactionIdTest {
   }
 
   @Test
+  fun `keeps inner hyphens and never a trailing one`() {
+    // Regresi: pola karakter-kelas `[A-Z0-9]+` memotong INV-GR-0006-3VTZ9 menjadi INV-GR-0006,
+    // sehingga dua transaksi berbeda bisa menyusut jadi satu tx_id yang sama.
+    assertEquals("INV-GR-0006-3VTZ9", parseTransactionId("com.bukalapak.mitra", "transaksi INV-GR-0006-3VTZ9 sebesar Rp1.000"))
+    assertEquals("INV-GR-00063VTZ9", parseTransactionId("com.bukalapak.mitra", "transaksi INV-GR-00063VTZ9- sebesar Rp1.000"))
+  }
+
+  @Test
   fun `does not extract IDs from another package`() {
     assertNull(parseTransactionId("id.dana", "Pembayaran transaksi INV-GR-00063VTZ9 sebesar Rp1.896"))
   }

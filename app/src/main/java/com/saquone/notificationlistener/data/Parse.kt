@@ -21,7 +21,9 @@ fun parseAmount(patterns: List<String>, text: String): Long? {
 /** Extract the merchant transaction identifier when the notification exposes one. */
 fun parseTransactionId(packageName: String, text: String): String? {
   if (packageName != "com.bukalapak.mitra") return null
-  return Regex("\\b(INV-GR-[A-Z0-9]+)\\b", RegexOption.IGNORE_CASE)
+  // ID Mitra berbentuk INV-GR-<kode>. Segmen boleh mengandung '-' (mis. INV-GR-0006-3VTZ9),
+  // tapi tidak boleh diakhiri '-', jadi pola dipecah per segmen alih-alih memakai karakter kelas.
+  return Regex("\\b(INV-GR-[A-Z0-9]+(?:-[A-Z0-9]+)*)\\b", RegexOption.IGNORE_CASE)
     .find(text)
     ?.groupValues
     ?.getOrNull(1)
